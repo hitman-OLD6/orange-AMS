@@ -38,7 +38,6 @@ Orange.Ams 是一个面向多 Agent 协作的 .NET Agent 运行时框架。它�
 | `ui/` | Avalonia 桌面 UI（Orange.Ams.UI）：三栏界面、编辑策略、归档查看器 |
 | `tests/` | 单元测试与集成测试（Orange.Ams.Tests） |
 | `mcp-servers/` | MCP 服务器示例（screen-ops：屏幕操作） |
-| `ai-services/` | AI 服务配置（含 apiKey，真实配置不入库，模板见 `*.json.example`） |
 | `playground/` | 控制台交互入口（Orange.Ams.Playground） |
 | `tools/` | 开发辅助工具（GenerateBuiltinVersion 等） |
 | `docs/` | 项目文档：上下文地图、架构决策记录（adr/）等 |
