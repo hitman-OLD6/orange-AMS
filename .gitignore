@@ -34,3 +34,9 @@ ui/ai-services/**/*.json
 # docs 内部知识库目录（保留 docs/adr/ 架构决策记录）
 docs/*/
 !docs/adr/
+
+# 工作区内部系统文档（不入库）
+USER.md
+PROJECT.md
+COMMUNICATION.md
+RULE.md
