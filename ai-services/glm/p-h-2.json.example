@@ -1,0 +1,11 @@
+{
+  "serviceId": "ds-p-h-2",
+  "provider": "deepseek",
+  "quality": 5,
+  "cost": 3,
+  "apiKey": "sk-REPLACE_WITH_YOUR_API_KEY",
+  "endpoint": "https://api.deepseek.com",
+  "model": "deepseek-v4-pro",
+  "enableThinking": true,
+  "reasoningEffort": "high"
+}

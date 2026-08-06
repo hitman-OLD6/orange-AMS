@@ -1,0 +1,54 @@
+{
+  "typeId": "TestProjectPlanning",
+  "name": "测试项目规划",
+  "description": "测试项目规划者--三阶段（分析->构建->验证）完成项目测试构建。Stage 1 代码分析产出测试要点，Stage 2 构建测试套件，Stage 3 运行测试与问题分析，Stage 2/3 可循环回退。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Task": {
+        "type": "string",
+        "description": "测试目标描述"
+      },
+      "Scope": {
+        "type": "string",
+        "description": "测试范围（目录/模块/功能域）"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "需求细则列表"
+      }
+    },
+    "required": [
+      "Task"
+    ]
+  },
+  "reportDefinitionIds": [
+    "TestProjectCompletionReport"
+  ],
+  "backendDefinitionId": "TestProjectPlannerBackend",
+  "backendConfigJson": {
+    "phaseManagement": {
+      "phaseRoleIds": [
+        "TestPlannerAnalysisRole",
+        "TestPlannerBuildingRole",
+        "TestPlannerVerificationRole"
+      ],
+      "maxLoopCount": 5,
+      "exitPhaseIndex": null,
+      "isolatedPhaseIndices": null,
+      "hiddenPhaseIndices": null,
+      "dailyPhaseIndex": null,
+      "reviewPhaseIndex": null
+    },
+    "timeoutSeconds": 18000,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

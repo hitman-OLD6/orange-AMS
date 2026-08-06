@@ -1,0 +1,81 @@
+{
+  "typeId": "AssistedDelivery",
+  "name": "有助手参与的通用委托",
+  "description": "带 MCP 助手参与模式的通用委托：发起时指定需要预装的 MCP Server，子 Agent 自动获得助手能力。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Goal": {
+        "type": "string",
+        "description": "委托目标，单一明确"
+      },
+      "Context": {
+        "type": "string",
+        "description": "背景信息"
+      },
+      "Constraints": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "约束条件"
+      },
+      "Deliverable": {
+        "type": "string",
+        "description": "期望的交付物"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "交付物列表"
+      },
+      "DelegationJson": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "ConfigJson": {
+              "type": "string",
+              "description": "MCP Server 配置的 JSON 字符串"
+            },
+            "ServerId": {
+              "type": "string",
+              "description": "按名选择已注册的 MCP Server"
+            },
+            "SkillIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "要预装的 Skill ID 列表（可选）"
+            }
+          }
+        },
+        "description": "MCP 连接请求列表（可选）：每个元素描述一个要预装的 MCP Server"
+      }
+    },
+    "required": [
+      "Goal",
+      "Deliverable"
+    ]
+  },
+  "reportDefinitionIds": [
+    "GenericDeliveryResult"
+  ],
+  "backendDefinitionId": "McpEnhancedBackend",
+  "backendConfigJson": {
+    "mcpServerIds": null,
+    "skillIds": null,
+    "boundRoleId": "GeneralBusinessRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

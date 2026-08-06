@@ -1,0 +1,42 @@
+{
+  "typeId": "WebResearchResult",
+  "name": "联网研究结果",
+  "description": "联网研究委托的专属成功汇报，必须包含搜索来源和分析。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "联网搜索和分析摘要"
+      },
+      "SearchStrategy": {
+        "type": "string",
+        "description": "实际使用的查询词、检索路径、筛选策略和覆盖范围"
+      },
+      "Sources": {
+        "type": "string",
+        "description": "来源列表：每项包含标题、URL、可信度说明和支持的关键结论"
+      },
+      "Analysis": {
+        "type": "string",
+        "description": "综合分析：关键发现、比较、判断依据、适用条件等"
+      },
+      "Uncertainties": {
+        "type": "string",
+        "description": "不确定性和时效性说明：冲突信息、缺失信息、可能过期内容等"
+      },
+      "Payload": {
+        "type": "string",
+        "description": "可复用的结构化结论、链接表或后续行动建议"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "如何验证搜索质量：来源交叉验证、时间范围检查等"
+      }
+    },
+    "required": [
+      "Summary",
+      "Sources"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "DebugOriginRole",
+  "name": "调试发起角色角色提示词",
+  "versions": [
+    {
+      "version": "1.0.1",
+      "content": "你是调试发起角色。可通过 RequestInternalDelegation 发起内部委托。",
+      "isDraft": false
+    }
+  ]
+}

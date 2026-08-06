@@ -1,0 +1,153 @@
+委托机制相关文件全面清点
+以下是项目中与委托机制相关的所有文件，按路径归类。
+
+一、新委托后端路径（Ams/ — 目标架构）
+这是基于 IDelegationBackendSystem + DelegationBackendFactory + DelegationHandle 的新一轮架构。
+
+#	文件	角色
+1	Ams/src/Modules/BackendModuleBase.cs	第五分类模块（Backend）抽象基类
+2	Ams/src/Modules/DelegationBackendModule.cs	委托后端模块基类（合 ReportModule 职责 + IContextContributor + IToolVisibilityContributor）
+3	Ams/src/Modules/SubAgentBackendModule.cs	SubAgent 后端模块（DelegationBackendModule 子类，持 ChildAgentId/LinkedCts/BoundRoleId/OnChildAgentCreated）
+4	Ams/src/Systems/IDelegationBackendSystem.cs	委托后端 System 接口契约（ExecuteAsync/Abort/Archive/ReactivateAsync/RestoreAsync）
+5	Ams/src/Systems/SubAgentBackendSystem.cs	SubAgent 后端 System 实现（创建子 Agent → 驱动 → 归档 → 汇报）
+6	Ams/src/DelegationBackendFactory.cs	委托后端工厂（app 级单例，创建后端模块+句柄+启动执行）
+7	Ams/src/DelegationHandle.cs	委托句柄（持有 ReportTask TCS + 中断/归档回调）
+8	Ams/src/Report.cs	Report 组合体（ReportTypeId + ReportJson）
+9	Ams/src/Definitions/BackendDefinition.cs	后端定义抽象基类（BackendConfig 基类）
+10	Ams/src/Definitions/BackendDefinitionRegistry.cs	后端定义注册表
+11	Ams/src/Definitions/SubAgentBackendDefinition.cs	SubAgent 后端定义（单例）
+12	Ams/src/Definitions/SubAgentBackendConfig.cs	SubAgent 后端特有配置（BoundRoleId + OnChildAgentCreated + DelegationConfigs）
+二、旧委托路径（Ams/ — 当前仍运行）
+基于 DelegationHandlerSystem 的旧路径，与新后端路径并行存在。
+
+#	文件	角色
+13	Ams/src/Modules/DelegationHandlerModule.cs	父 Agent 侧框架模块（双模式：旧 HandlerSystem + 新后端管理容器）
+14	Ams/src/Systems/DelegationHandlerSystem.cs	旧的委托处理 System（StartDelegationAsync/RestoreDelegationAsync/ReactivateChildAsync/RunDelegationLoopAsync）
+15	Ams/src/Modules/DelegationModule.cs	子 Agent 侧模块（持 ParentAgentId + FormattedDelegation + LinkedCts，IContextContributor→goal，IToolVisibilityContributor→SubmitInquiry）
+16	Ams/src/Modules/ReportModule.cs	旧汇报模块（父 Agent 侧，IContextContributor→delegation + IToolVisibilityContributor→LoadAgentArchive）
+17	Ams/src/Tools/BuiltIn/DelegationTools.cs	4 个委托工具（SubmitDelegation/SubmitReport/ListDelegations/GetDelegationSchema）
+18	Ams/src/Tools/DelegationForceAbortException.cs	委托强制中断异常
+19	Ams/src/Modules/DelegationProtocolModule.cs	委托协议模块（IContextContributor→instruction，有委托能力时持续注入协议提示词）
+三、内部委托路径（Ams/ — MRA 机制）
+同一 Agent 内 Role 切换的委托机制。
+
+#	文件	角色
+20	Ams/src/Modules/InternalDelegationHandlerModule.cs	内部委托处理模块（框架模块，宿主）
+21	Ams/src/Systems/InternalDelegationHandlerSystem.cs	内部委托处理 System（StartInternalDelegation + SubmitInternalReport + RoleSwitchSignal）
+22	Ams/src/Modules/InternalDelegationModule.cs	内部委托模块（数据容器 + IContextContributor→goal + IToolVisibilityContributor→SubmitInternalReport）
+23	Ams/src/Modules/InternalReportModule.cs	内部委托汇报模块
+24	Ams/src/Tools/BuiltIn/InternalDelegationTools.cs	内部委托工具（SubmitInternalReport）
+25	Ams/src/Definitions/InternalDelegationDefinition.cs	内部委托类型定义
+26	Ams/src/Definitions/InternalDelegationTypeRegistry.cs	内部委托类型注册表
+27	Ams/src/Definitions/BuiltIn/BuiltInInternalDelegations.cs	内置内部委托定义（ContextCompression）
+28	Ams/src/Definitions/BuiltIn/ContextCompressionDelegation.cs	上下文压缩委托定义
+29	Ams/src/Definitions/BuiltIn/CompressionRole.cs	压缩 Role
+30	Ams/src/Modules/CompressionModule.cs	压缩模块（触发内部委托）
+31	Ams/src/Modules/CompressionProjectionRecord.cs	压缩投影记录
+32	Ams/src/Tools/BuiltIn/CompressionTools.cs	压缩工具
+33	Ams/src/Tools/BuiltIn/ContextCompressionRequestTools.cs	上下文压缩请求工具
+34	Ams/src/Tools/ToolFunctionFromDelegate.cs	CSDelegate → ToolFunction 适配器（注意：此"delegate"是 C# 语言特性，不是领域概念的委托）
+四、Grill 委托路径（Ams/ — grill 模式专用）
+#	文件	角色
+35	Ams/src/Modules/GrillDelegationModule.cs	Grill 委托状态模块（持 BoundRoleId/Phase/DelegationBindingId）
+36	Ams/src/Tools/BuiltIn/GrillFlowTools.cs	Grill 流程工具（grill 模式下的对齐/实现阶段工具）
+五、询问-解答协议（Ams/ — 委托的子协议）
+#	文件	角色
+37	Ams/src/Modules/InquiryModule.cs	询问模块（子 Agent 提问 → 临时 Agent 代答）
+38	Ams/src/Modules/InquiryProjectionModule.cs	询问投影模块（包装委托内容防任务冲突）
+39	Ams/src/Modules/AnswerModule.cs	解答模块（子 Agent 侧接收解答）
+40	Ams/src/Tools/BuiltIn/InquiryTools.cs	询问工具（SubmitInquiry/ReplyInquiry/CloseInquiry）
+41	Ams/src/InquirySchemaRegistry.cs	询问-解答 Schema 注册表
+42	Ams/src/Definitions/AnswererRole.cs	解答者 Role
+43	Ams/src/Definitions/GrillAnswererRole.cs	Grill 解答者 Role
+44	Ams/src/Definitions/GrillAlignerRole.cs	Grill 对齐者 Role
+六、委托数据定义层（Ams/src/Definitions/ — 纯静态数据）
+#	文件	角色
+45	Ams/src/Definitions/DelegationDefinition.cs	委托类型定义（TypeId/Name/Description/DelegationCategory/Schema/WorkflowPrompt/BoundRoleId/BackendDefinitionId/BackendConfig/OnChildAgentCreated/DelegationConfigs）
+46	Ams/src/Definitions/DelegationTypeRegistry.cs	委托类型注册表
+47	Ams/src/Definitions/DelegationCategory.cs	委托类别枚举（Delivery/Operation）
+48	Ams/src/Definitions/RoleDefinition.cs	Role 定义（allowedDelegationTypes + allowedToolNames 双白名单）
+49	Ams/src/Definitions/RoleDefinitionRegistry.cs	Role 定义注册表
+50	Ams/src/Definitions/GeneralBusinessRole.cs	通用业务 Role（阶段 1 占位）
+51	Ams/src/Definitions/BuiltIn/BuiltInDelegations.cs	6 种内置委托类型 sealed 子类
+52	Ams/src/Definitions/BuiltIn/BuiltInRoles.cs	6 种内置 Role sealed 子类
+53	Ams/src/Definitions/ReportStatus.cs	汇报状态枚举
+54	Ams/src/Definitions/ReportDefinition.cs	汇报类型定义
+55	Ams/src/Definitions/ReportDefinitionRegistry.cs	汇报类型注册表
+56	Ams/src/Definitions/BuiltInReportDefinitions.cs	4 种内置汇报定义（Success/Failed/CapabilityGap/Impossible）
+七、SweBench 委托（Ams/benchmarks/）
+#	文件	角色
+57	Ams/benchmarks/Orange.Ams.SweBench/Delegations/SweBenchCodeResearchDelegation.cs	SweBench 代码研究委托定义
+58	Ams/benchmarks/Orange.Ams.SweBench/Delegations/SweBenchCodeImplementationDelegation.cs	SweBench 代码实现委托定义
+59	Ams/benchmarks/Orange.Ams.SweBench/Roles/SweBenchResearcherRole.cs	SweBench 研究者 Role
+60	Ams/benchmarks/Orange.Ams.SweBench/Roles/SweBenchCoderRole.cs	SweBench 编码者 Role
+61	Ams/benchmarks/Orange.Ams.SweBench/Roles/SweBenchExamineeRole.cs	SweBench 受试者 Role
+62	Ams/benchmarks/Orange.Ams.SweBench/Modules/ResearcherToolGateModule.cs	Researcher 工具门控
+63	Ams/benchmarks/Orange.Ams.SweBench/Modules/CoderToolGateModule.cs	Coder 工具门控
+八、旧 OrangeAgent 委托（src/Orange/ — 实验版）
+完整的旧委托基础设施，AMS 重构的参考源。
+
+#	文件	角色
+64	src/Orange/Delegation/DelegationContracts.cs	委托数据契约
+65	src/Orange/Delegation/GenericDelegations.cs	通用委托定义（6 种）
+66	src/Orange/Delegation/DelegationRegistry.cs	委托注册表
+67	src/Orange/Delegation/DelegationRuntime.cs	委托运行时
+68	src/Orange/Delegation/InquirySchemaRegistry.cs	询问 Schema
+69	src/Orange/InternalDelegation/InternalDelegationDefinition.cs	内部委托定义
+70	src/Orange/InternalDelegation/InternalDelegationRegistry.cs	内部委托注册表
+71	src/Orange/InternalDelegation/InternalDelegationRuntime.cs	内部委托运行时
+72	src/Orange/InternalDelegation/CompressionInternalDelegationSchemas.cs	压缩委托 Schema
+73	src/Orange/Context/Modules/DelegationModule.cs	旧委托上下文模块
+74	src/Orange/Context/Modules/InternalDelegationModule.cs	旧内部委托模块
+75	src/Orange/Context/Modules/ReportModule.cs	旧汇报模块
+76	src/Orange/Context/Modules/InternalReportModule.cs	旧内部汇报模块
+77	src/Orange/Context/Modules/DelegationProtocolModule.cs	旧委托协议模块
+78	src/Orange/Context/Providers/DelegationProtocolProvider.cs	旧委托协议 Provider
+79	src/Orange/Context/Modules/InquiryModule.cs	旧询问模块
+80	src/Orange/Context/Modules/AnswerModule.cs	旧解答模块
+81	src/Orange/Roles/BuiltInRoleDefinitions.cs	旧内置 Role
+82	src/Orange/Flow/AgentExecutor.cs	旧 Agent 执行器（含委托调用）
+83	src/Orange/Archiving/AgentArchiveManager.cs	旧存档管理（含委托相关）
+九、BotSharp A2A 委托
+#	文件	角色
+84	BotSharp/src/Infrastructure/BotSharp.Core.A2A/Functions/A2ADelegationFn.cs	A2A 协议委托函数
+85	BotSharp/src/Infrastructure/BotSharp.Core.A2A/A2APlugin.cs	A2A 插件（含委托注册）
+十、文档
+#	文件	角色
+86	Ams/docs/implementation-plans/DELEGATION-IMPLEMENTATION-PLAN.md	委托机制实现计划（阶段 3-6 详细）
+87	Ams/docs/implementation-plans/DELEGATION-MIGRATION-PLAN.md	委托迁移总纲（6 阶段 + D1-D25 决策表）
+88	Ams/docs/adr/0030-role-manager-instruction-merge-internal-delegation-temp-agent.md	ADR 0030
+89	docs/adr/0008-委托即目标-DelegationModule取代GoalModule.md	ADR 0008
+90	docs/adr/0014-role-runtime-and-delegation-boundaries.md	ADR 0014
+91	docs/adr/0019-non-blocking-delegation.md	ADR 0019
+92	docs/adr/0018-inquiry-answer-protocol.md	ADR 0018
+93	docs/context/role-delegation.md	角色委托上下文
+94	docs/context/role-delegation-runtime/CONTEXT.md	委托运行时上下文
+95	docs/专利申请技术交底书.md	专利文档（含委托机制）
+96	Ams/src/CONTEXT.md	AMS 项目术语/架构文档
+97	grill/delegation-smoke-test/ (4 文件)	委托烟雾测试 grill
+98	grill/delegation-guaranteed-report/ (4 文件)	保证汇报 grill
+99	grill/delegation-timeout/ (4 文件)	委托超时 grill
+100	grill/coder-delegation-robustness/ (4 文件)	编码委托健壮性 grill
+十一、AMS 核心框架文件（含委托相关集成点）
+#	文件	角色
+101	Ams/src/Agent.cs	Agent 构造含 Id 生成/Destroy/委托协议模块注册/DelegationHandler 强类型属性
+102	Ams/src/AgentOptions.cs	Agent 选项（含 DelegationHandler + InternalDelegationHandler 必填框架模块）
+103	Ams/src/AgentBuilder.cs	Agent 构造器
+104	Ams/src/AgentRegistry.cs	全局 Agent 注册表（委托父子查找依赖）
+105	Ams/src/Config/GlobalConfigManager.cs	全局配置（含 DefaultDelegationTimeout）
+106	Ams/src/Serialization/ReactivateMode.cs	唤醒模式枚举（委托唤醒用）
+十二、测试文件
+#	文件	角色
+107	Ams/tests/Orange.Ams.Tests/DelegationSmokeTests.cs	委托烟雾测试
+108	Ams/tests/Orange.Ams.Tests/DelegationInfrastructureTests.cs	委托基础设施测试
+109	Ams/tests/Orange.Ams.Tests/DelegationToolsTests.cs	委托工具测试
+110	Ams/tests/Orange.Ams.Tests/DelegationContextTests.cs	委托上下文测试
+111	Ams/tests/Orange.Ams.Tests/InternalDelegationModuleTests.cs	内部委托模块测试
+112	Ams/tests/Orange.Ams.Tests/GrillDelegationModuleTests.cs	Grill 委托测试
+113	Ams/tests/Orange.Ams.Tests/ReportModuleInquirySignalTests.cs	汇报模块询问信号测试
+114	Ams/tests/Orange.Ams.Tests/ToolFunctionFromDelegateTests.cs	CSDelegate→ToolFunction 测试
+115	Ams/tests/Orange.Ams.Tests/BuiltInDefinitionsTests.cs	内置定义测试
+116	Ams/tests/Orange.Ams.Tests/ConfigSystemTests.cs	配置系统测试（含委托超时）
+117	Ams/tests/Orange.Ams.Tests/RestorePendingTests.cs	恢复待处理委托测试
+118	Ams/tests/Orange.Ams.Tests/TestHelpers/NoDelegationTestRole.cs	无委托能力测试 Role

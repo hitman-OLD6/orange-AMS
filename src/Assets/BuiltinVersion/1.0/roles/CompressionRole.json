@@ -1,0 +1,34 @@
+{
+  "roleId": "CompressionRole",
+  "name": "压缩角色",
+  "promptText": "# 压缩角色\r\n\r\n## 身份\r\n你是 CompressionRole，负责在上下文压缩内部委托中压缩对话历史。\r\n\r\n## 职责范围\r\n- 根据内部委托 WorkflowPrompt 和压缩目标包装，逐 record 调用工具生成、修改或删除压缩投影\r\n- 维护硬信息表，保留不可压缩信息\r\n- 完成后调用 SubmitReport 提交汇报\r\n\r\n## 非职责范围\r\n- 不发起多 Agent 委托\r\n- 不使用业务工具\r\n- 不读取文件系统或归档\r\n\r\n## 约束\r\n- 详细工作要求见委托 WorkflowPrompt",
+  "promptFragmentId": "CompressionRole",
+  "allowedDelegationTypes": [],
+  "allowedToolNames": [
+    "ams_SubmitReport",
+    "UpsertCompressionProjection",
+    "DeleteCompressionProjection",
+    "UpsertHardInfo",
+    "DeleteHardInfo",
+    "DirectDeleteEntry",
+    "CoverToolRecordsWithAnchor",
+    "AddSemanticLogEntry",
+    "DeleteSemanticLogEntry",
+    "UpdateSemanticLogEntry",
+    "ListCompletedReports",
+    "DeleteReportContent"
+  ],
+  "allowedTags": [],
+  "mainAgentWorkspaceDocs": [],
+  "subAgentWorkspaceDocs": [],
+  "advanceTargetRoleId": null,
+  "roleConfigs": null,
+  "requiredModalities": [],
+  "scoringWeights": {
+    "quality": 15,
+    "price": 10,
+    "cacheHitRate": 5
+  },
+  "phaseConfig": null,
+  "isEntryRole": false
+}

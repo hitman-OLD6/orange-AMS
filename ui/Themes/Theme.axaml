@@ -1,0 +1,83 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Brand Colors（品牌色）
+         ═══════════════════════════════════════════════════════════ -->
+    <!-- 主色：橘色（运行态/强调/主行动按钮） -->
+    <Color x:Key="BrandPrimary">#E67E22</Color>
+    <Color x:Key="BrandPrimaryLight">#FDF2E9</Color>
+
+    <!-- 副色：天蓝色（辅助信息/链接/选中态/完成） -->
+    <Color x:Key="BrandSecondary">#3498DB</Color>
+    <Color x:Key="BrandSecondaryLight">#EBF5FB</Color>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Status Colors（状态色）
+         ═══════════════════════════════════════════════════════════ -->
+    <Color x:Key="StatusError">#E74C3C</Color>
+    <Color x:Key="StatusThinking">#9B59B6</Color>
+    <Color x:Key="StatusIdle">#888888</Color>
+    <Color x:Key="StatusArchived">#AAAAAA</Color>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Surface Colors（表面色）
+         ═══════════════════════════════════════════════════════════ -->
+    <Color x:Key="SurfaceBackground">#FFFFFF</Color>
+    <Color x:Key="SurfaceCard">#F5F5F5</Color>
+    <Color x:Key="SurfaceCardAlt">#EEEEEE</Color>
+    <Color x:Key="SurfaceHover">#EBEBEB</Color>
+    <Color x:Key="SurfacePressed">#E0E0E0</Color>
+    <Color x:Key="SurfaceBorder">#E0E0E0</Color>
+    <Color x:Key="SurfaceDivider">#D5D5D5</Color>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         MenuBar Colors（顶部菜单栏）
+         ═══════════════════════════════════════════════════════════ -->
+    <Color x:Key="MenuBarBackground">#2C3E50</Color>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Text Colors（文字色）
+         ═══════════════════════════════════════════════════════════ -->
+    <Color x:Key="TextPrimary">#2C3E50</Color>
+    <Color x:Key="TextSecondary">#666666</Color>
+    <Color x:Key="TextMuted">#999999</Color>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Brush Resources
+         ═══════════════════════════════════════════════════════════ -->
+    <SolidColorBrush x:Key="BrandPrimaryBrush" Color="{StaticResource BrandPrimary}"/>
+    <SolidColorBrush x:Key="BrandPrimaryLightBrush" Color="{StaticResource BrandPrimaryLight}"/>
+    <SolidColorBrush x:Key="BrandSecondaryBrush" Color="{StaticResource BrandSecondary}"/>
+    <SolidColorBrush x:Key="BrandSecondaryLightBrush" Color="{StaticResource BrandSecondaryLight}"/>
+    <SolidColorBrush x:Key="StatusErrorBrush" Color="{StaticResource StatusError}"/>
+    <SolidColorBrush x:Key="StatusThinkingBrush" Color="{StaticResource StatusThinking}"/>
+    <SolidColorBrush x:Key="StatusIdleBrush" Color="{StaticResource StatusIdle}"/>
+    <SolidColorBrush x:Key="StatusArchivedBrush" Color="{StaticResource StatusArchived}"/>
+    <SolidColorBrush x:Key="SurfaceBackgroundBrush" Color="{StaticResource SurfaceBackground}"/>
+    <SolidColorBrush x:Key="SurfaceCardBrush" Color="{StaticResource SurfaceCard}"/>
+    <SolidColorBrush x:Key="SurfaceCardAltBrush" Color="{StaticResource SurfaceCardAlt}"/>
+    <SolidColorBrush x:Key="SurfaceHoverBrush" Color="{StaticResource SurfaceHover}"/>
+    <SolidColorBrush x:Key="SurfacePressedBrush" Color="{StaticResource SurfacePressed}"/>
+    <SolidColorBrush x:Key="SurfaceBorderBrush" Color="{StaticResource SurfaceBorder}"/>
+    <SolidColorBrush x:Key="SurfaceDividerBrush" Color="{StaticResource SurfaceDivider}"/>
+    <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimary}"/>
+    <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondary}"/>
+    <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMuted}"/>
+    <SolidColorBrush x:Key="MenuBarBackgroundBrush" Color="{StaticResource MenuBarBackground}"/>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Typography（字号）
+         ═══════════════════════════════════════════════════════════ -->
+    <x:Double x:Key="FontSizeSmall">11</x:Double>
+    <x:Double x:Key="FontSizeNormal">13</x:Double>
+    <x:Double x:Key="FontSizeSectionHeader">14</x:Double>
+
+    <!-- ═══════════════════════════════════════════════════════════
+         Spacing（间距）
+         ═══════════════════════════════════════════════════════════ -->
+    <x:Double x:Key="SpacingSmall">4</x:Double>
+    <x:Double x:Key="SpacingMedium">8</x:Double>
+    <x:Double x:Key="SpacingLarge">12</x:Double>
+
+</ResourceDictionary>

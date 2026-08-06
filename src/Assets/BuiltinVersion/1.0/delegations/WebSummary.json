@@ -1,0 +1,39 @@
+{
+  "typeId": "WebSummary",
+  "name": "网页总结委托",
+  "description": "单网页抓取与结构化总结任务。抓取指定网页、提取正文、按总结要点产出结构化总结报告。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Url": {
+        "type": "string",
+        "description": "要总结的网页 URL"
+      },
+      "Points": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "总结要点/待回答问题"
+      }
+    },
+    "required": [
+      "Url"
+    ]
+  },
+  "reportDefinitionIds": [
+    "WebSummaryResult"
+  ],
+  "backendDefinitionId": "SubAgentBackend",
+  "backendConfigJson": {
+    "boundRoleId": "WebSummarizerRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": "## 网页总结流程\r\n1. FetchWebPage 抓取目标网页，正文全文落地到本地文件（outputs/web/ 目录）\r\n2. OpenFileWindow 窗口化读取落地正文，按委托中的总结要点/待回答问题组织内容\r\n3. 产出结构化总结报告（总结摘要、关键要点、不确定信息）\r\n4. 正文过长时分段/滚动阅读，不要只读一部分就下结论\r\n5. 网页内容无法获取时明确汇报失败原因，不编造内容",
+  "workflowPromptFragmentId": "WebSummary",
+  "hooks": null,
+  "dynamicPromptScript": null
+}

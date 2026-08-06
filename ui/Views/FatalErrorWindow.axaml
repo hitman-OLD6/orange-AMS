@@ -1,0 +1,37 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Orange.Ams.UI.Views.FatalErrorWindow"
+        Title="启动失败"
+        Width="560"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        CanResize="False">
+
+    <StackPanel Margin="24" Spacing="14">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock Text="Orange" FontSize="26" FontWeight="Bold"
+                       Foreground="{DynamicResource OrangeBrush}" />
+            <TextBlock x:Name="HeaderTitle" Text="启动失败" FontSize="26" FontWeight="Bold" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <TextBlock x:Name="ErrorTitle" FontSize="15" FontWeight="Bold"
+                   Foreground="#CC0000" TextWrapping="Wrap" />
+
+        <Border x:Name="DetailBorder" Background="#F8E8E8" CornerRadius="6" Padding="12">
+            <SelectableTextBlock x:Name="ErrorDetail" FontSize="13"
+                                 Foreground="#AA0000" TextWrapping="Wrap" />
+        </Border>
+
+        <StackPanel Spacing="6">
+            <TextBlock x:Name="HintText" FontSize="13" TextWrapping="Wrap" />
+            <TextBlock x:Name="ConfigPathText" FontSize="12"
+                       Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" />
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button x:Name="OpenDirButton" Content="打开 ai-services 目录" Click="OpenDirButton_Click" />
+            <Button x:Name="OpenConfigButton" Content="打开配置文件" Click="OpenConfigButton_Click" />
+            <Button Content="退出" Click="ExitButton_Click" />
+        </StackPanel>
+    </StackPanel>
+</Window>

@@ -1,0 +1,30 @@
+{
+  "typeId": "GenericOperationResult",
+  "name": "通用操作结果",
+  "description": "通用操作委托的专属成功汇报，必须包含验收方式。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "一句话简短描述执行结果"
+      },
+      "Detail": {
+        "type": "string",
+        "description": "详细说明：执行过程、关键决策、遇到的问题等"
+      },
+      "Payload": {
+        "type": "string",
+        "description": "委托要求的交付信息：JSON 值或字符串"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "客观描述你是如何验证的：验证步骤、检查项、使用的工具/方法。只描述验证方式，不给出验证结论。最终验收由委托者负责。"
+      }
+    },
+    "required": [
+      "Summary",
+      "VerificationMethod"
+    ]
+  }
+}

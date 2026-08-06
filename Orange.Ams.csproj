@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Orange.Ams</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Orange.Ams</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <Compile Remove="playground\**" />
+    <Compile Remove="app\**" />
+    <Compile Remove="ui\**" />
+    <Compile Remove="benchmarks\**" />
+    <Compile Remove="mcp-servers\**" />
+    <Compile Remove="tools\**" />
+    <Compile Remove="obj\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 内置版本 1.0 资产（生成器 tools/GenerateBuiltinVersion 产出） -->
+    <EmbeddedResource Include="src\Assets\BuiltinVersion\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Orange.Ams.Tests" />
+    <InternalsVisibleTo Include="Orange.Ams.CompressionIntegrationTests" />
+    <InternalsVisibleTo Include="Orange.Ams.App" />
+    <InternalsVisibleTo Include="Orange.Ams.Benchmarks" />
+    <InternalsVisibleTo Include="Orange.Ams.SweBench" />
+    <InternalsVisibleTo Include="Orange.Ams.Playground" />
+    <InternalsVisibleTo Include="Orange.WebApi" />
+    <InternalsVisibleTo Include="Orange.Ams.UI" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="PdfPig" Version="0.1.10" />
+    <PackageReference Include="ClosedXML" Version="0.104.2" />
+    <PackageReference Include="CsvHelper" Version="33.0.1" />
+    <PackageReference Include="HtmlAgilityPack" Version="1.11.62" />
+    <PackageReference Include="ModelContextProtocol" Version="1.4.1" />
+    <!-- 动态工具 .csx 编译（元工具 CreateTool / ScriptToolLoader，net10.0 兼容） -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,40 @@
+{
+  "typeId": "UITestResult",
+  "name": "UI 测试结果",
+  "description": "UI 测试委托的专属成功汇报",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Status": {
+        "type": "string",
+        "description": "完成状态（success/failed）"
+      },
+      "Summary": {
+        "type": "string",
+        "description": "测试摘要"
+      },
+      "ActionsTaken": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "执行的测试动作列表"
+      },
+      "IssuesFound": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "发现的问题列表"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "验证方式（截图证据、操作步骤等）"
+      }
+    },
+    "required": [
+      "Status",
+      "Summary"
+    ]
+  }
+}

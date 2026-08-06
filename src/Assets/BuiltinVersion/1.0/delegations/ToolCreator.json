@@ -1,0 +1,51 @@
+{
+  "typeId": "ToolCreator",
+  "name": "工具创建委托",
+  "description": "将批量处理大量数据或高度流程化任务工具化为 .csx 脚本工具，以高性能处理完成工作，处理后回传 packageId 供复用。",
+  "delegationCategory": "Operation",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Task": {
+        "type": "string",
+        "description": "要工具化的任务描述"
+      },
+      "DataScope": {
+        "type": "string",
+        "description": "数据范围/数据特征（数据量级、格式、来源/位置）"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "需求细则列表"
+      },
+      "AcceptanceCriteria": {
+        "type": "string",
+        "description": "验收标准（工具必须通过加载校验 + 批量处理结果正确）"
+      },
+      "PackageId": {
+        "type": "string",
+        "description": "工具包 ID（如委托已指定工具包，否则由创建者生成）"
+      }
+    },
+    "required": [
+      "Task"
+    ]
+  },
+  "reportDefinitionIds": [
+    "ToolCreatorResult"
+  ],
+  "backendDefinitionId": "SubAgentBackend",
+  "backendConfigJson": {
+    "boundRoleId": "ToolCreatorRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": "## 工具创建工作流程\r\n1. 需求分析：理解 Task/DataScope/Requirements/AcceptanceCriteria，判断是否工具化（批量处理/高度流程化 → 工具化）\r\n2. 设计：规划 .csx 工具的输入参数、处理逻辑、返回结果\r\n3. 正式开发：调用 ams_GetToolDevGuide 获取规范，用 ams_CreateTool 创建（编译校验通过）\r\n4. 用 ams_LoadToolPackage(packageId) 加载\r\n5. 调用生成的工具完成批量处理；发现问题用 WriteFile/ReplaceInFile 编辑 .csx 后重载\r\n6. 完成处理。\r\n7. 调用 SubmitReport(\"ToolCreatorResult\", {...}) 回传 summary/packageId/toolId/verificationMethod",
+  "workflowPromptFragmentId": "ToolCreator",
+  "hooks": null,
+  "dynamicPromptScript": null
+}

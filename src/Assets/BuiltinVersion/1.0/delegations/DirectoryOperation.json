@@ -1,0 +1,51 @@
+{
+  "typeId": "DirectoryOperation",
+  "name": "目录操作委托",
+  "description": "目录和文件批处理任务。创建目录、生成或整理文件、汇总目录结果。不承担深度代码语义修改。当前阶段不允许删除文件。",
+  "delegationCategory": "Operation",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Operation": {
+        "type": "string",
+        "description": "操作描述"
+      },
+      "TargetPaths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "目标路径"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "具体要求"
+      },
+      "AcceptanceCriteria": {
+        "type": "string",
+        "description": "验收标准"
+      }
+    },
+    "required": [
+      "Operation",
+      "AcceptanceCriteria"
+    ]
+  },
+  "reportDefinitionIds": [
+    "DirectoryOperationResult"
+  ],
+  "backendDefinitionId": "SubAgentBackend",
+  "backendConfigJson": {
+    "boundRoleId": "DirectoryOperationRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": "## 目录操作工作流程\r\n1. 先列目录了解当前结构\r\n2. 按要求创建目录或生成文件\r\n3. 操作后验证结果（列目录确认）\r\n4. 不得删除文件\r\n5. 不得修改代码语义",
+  "workflowPromptFragmentId": "DirectoryOperation",
+  "hooks": null,
+  "dynamicPromptScript": null
+}

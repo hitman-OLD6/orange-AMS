@@ -1,0 +1,26 @@
+{
+  "typeId": "CodeSearchResult",
+  "name": "代码搜索结果",
+  "description": "代码搜索委托的专属成功汇报，必须包含文件列表和各文件简要说明。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "发现摘要：概括搜索结果和关键发现"
+      },
+      "FileList": {
+        "type": "string",
+        "description": "文件列表：每项包含文件路径和该文件的简要说明"
+      },
+      "SearchStrategy": {
+        "type": "string",
+        "description": "搜索方式说明：使用的搜索条件、浏览的目录范围等"
+      }
+    },
+    "required": [
+      "Summary",
+      "FileList"
+    ]
+  }
+}

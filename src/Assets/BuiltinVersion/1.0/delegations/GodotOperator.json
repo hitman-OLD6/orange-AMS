@@ -1,0 +1,63 @@
+{
+  "typeId": "GodotOperator",
+  "name": "Godot 操作者委托",
+  "description": "Godot 引擎操作委托：子 Agent 自动预装 godot-mcp-server，直接操作 Godot 编辑器完成场景搭建、节点管理、脚本编写等任务。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Goal": {
+        "type": "string",
+        "description": "委托目标，单一明确"
+      },
+      "Context": {
+        "type": "string",
+        "description": "背景信息"
+      },
+      "ScenePath": {
+        "type": "string",
+        "description": "目标场景文件路径（可选）"
+      },
+      "Constraints": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "约束条件"
+      },
+      "Deliverable": {
+        "type": "string",
+        "description": "期望的交付物"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "交付物列表"
+      }
+    },
+    "required": [
+      "Goal",
+      "Deliverable"
+    ]
+  },
+  "reportDefinitionIds": [
+    "GenericOperationResult"
+  ],
+  "backendDefinitionId": "McpEnhancedBackend",
+  "backendConfigJson": {
+    "mcpServerIds": [
+      "godot-mcp-server"
+    ],
+    "skillIds": null,
+    "boundRoleId": "GodotOperatorRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

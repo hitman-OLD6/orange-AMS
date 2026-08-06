@@ -1,0 +1,35 @@
+{
+  "typeId": "DirectoryOperationResult",
+  "name": "目录操作结果",
+  "description": "目录操作委托的专属成功汇报，必须包含目录变更清单和验证方式。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "一句话描述目录操作结果"
+      },
+      "DirectoryChanges": {
+        "type": "string",
+        "description": "目录变更清单：每项包含路径、操作类型、结果和说明"
+      },
+      "ResultPaths": {
+        "type": "string",
+        "description": "关键结果路径列表：新建/移动/生成/保留的核心目录或文件"
+      },
+      "Payload": {
+        "type": "string",
+        "description": "辅助信息：最终目录结构摘要、未处理项、后续建议等"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "客观描述目录结果的检查方式：检查的路径、文件数量、结构规则等"
+      }
+    },
+    "required": [
+      "Summary",
+      "DirectoryChanges",
+      "VerificationMethod"
+    ]
+  }
+}

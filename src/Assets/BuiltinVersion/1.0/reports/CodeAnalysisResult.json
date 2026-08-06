@@ -1,0 +1,34 @@
+{
+  "typeId": "CodeAnalysisResult",
+  "name": "代码研究结果",
+  "description": "代码研究委托的专属成功汇报，必须包含源码引用和分析。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "总览摘要：概括关键发现和结论"
+      },
+      "SourceReferences": {
+        "type": "string",
+        "description": "源码引用列表：每项包含文件路径、行号范围、关键源码摘录和该摘录说明"
+      },
+      "Analysis": {
+        "type": "string",
+        "description": "分析说明：结构、流程、关系、风险、未确认点等"
+      },
+      "Payload": {
+        "type": "string",
+        "description": "可复用的结构化发现：相关文件列表、符号列表、调用链摘要等"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "如何验证本次研究结论：搜索方式、阅读范围、交叉检查方法等"
+      }
+    },
+    "required": [
+      "Summary",
+      "SourceReferences"
+    ]
+  }
+}

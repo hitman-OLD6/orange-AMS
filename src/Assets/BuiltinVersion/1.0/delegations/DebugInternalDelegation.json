@@ -1,0 +1,29 @@
+{
+  "typeId": "DebugInternalDelegation",
+  "name": "调试内部委托",
+  "description": "验证内部委托完整流程的调试委托类型",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Task": {
+        "type": "string",
+        "description": "调试任务描述"
+      }
+    },
+    "required": [
+      "Task"
+    ]
+  },
+  "reportDefinitionIds": [],
+  "backendDefinitionId": "InternalDelegationBackend",
+  "backendConfigJson": {
+    "targetRoleId": "DebugTargetRole",
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

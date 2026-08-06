@@ -1,0 +1,30 @@
+{
+  "typeId": "GenericDeliveryResult",
+  "name": "通用交付结果",
+  "description": "通用交付委托的专属成功汇报，必须包含交付产物。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "一句话简短描述执行结果"
+      },
+      "Detail": {
+        "type": "string",
+        "description": "详细说明：执行过程、关键决策、遇到的问题等"
+      },
+      "Payload": {
+        "type": "string",
+        "description": "委托要求的交付产物或产物引用：JSON 值或字符串"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "验证方式说明：客观描述如何验证/验收"
+      }
+    },
+    "required": [
+      "Summary",
+      "Payload"
+    ]
+  }
+}

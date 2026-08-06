@@ -1,0 +1,82 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Orange.Ams.UI.Views.ArchiveViewerWindow"
+        Title="{Binding WindowTitle}"
+        Width="900" Height="600"
+        WindowStartupLocation="CenterOwner"
+        Closing="Window_Closing">
+
+    <Grid ColumnDefinitions="*, Auto, 350">
+
+        <!-- 中栏：对话列表 -->
+        <Border Grid.Column="0" Padding="4">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="{Binding Message}"
+                           FontWeight="Bold" Margin="4"
+                           IsVisible="{Binding IsMonitor}" />
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <ItemsControl ItemsSource="{Binding Items}" Margin="4">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Margin="0,2" Padding="6" CornerRadius="4"
+                                        Background="#F0F0F0"
+                                        Tapped="ChatItem_Tapped">
+                                    <StackPanel Spacing="2">
+                                        <SelectableTextBlock Text="{Binding Text}"
+                                                   TextWrapping="Wrap" />
+                                        <Border Background="#E8E8E8" Padding="4" CornerRadius="2"
+                                                IsVisible="{Binding HasToolCall}">
+                                            <StackPanel Spacing="1">
+                                                <SelectableTextBlock Text="{Binding ToolDisplay}" FontWeight="Bold" />
+                                                <SelectableTextBlock Text="{Binding ToolArgs}" Foreground="#555555" TextWrapping="Wrap" FontSize="11" />
+                                                <SelectableTextBlock Text="{Binding ToolResultJson}" Foreground="#777777" TextWrapping="Wrap" FontSize="11" />
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" Background="LightGray" />
+
+        <!-- 右栏：监视器/编辑器 -->
+        <Border Grid.Column="2" BorderBrush="LightGray" BorderThickness="1,0,0,0" Padding="4">
+            <DockPanel>
+                <!-- 监视器模式 -->
+                <ScrollViewer DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto"
+                              IsVisible="{Binding IsMonitor}">
+                    <StackPanel Margin="4" Spacing="8">
+                        <Button Content="激活"
+                                IsVisible="{Binding CanActivateArchive}"
+                                Click="ActivateButton_Click"
+                                HorizontalAlignment="Left" />
+                        <Button Content="编辑"
+                                IsVisible="{Binding CanEdit}"
+                                Click="EditButton_Click"
+                                HorizontalAlignment="Left" />
+                        <SelectableTextBlock Text="选中条目后点击「编辑」按钮"
+                                   TextWrapping="Wrap"
+                                   IsVisible="{Binding !CanEdit}" />
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- 编辑器模式 -->
+                <ScrollViewer DockPanel.Dock="Top" VerticalScrollBarVisibility="Auto"
+                              IsVisible="{Binding IsEditor}">
+                    <StackPanel Margin="4" Spacing="4">
+                        <TextBlock Text="编辑器" FontWeight="Bold" Foreground="#993333" />
+                        <TextBlock Text="{Binding EditorError}"
+                                   Foreground="#CC0000" TextWrapping="Wrap"
+                                   IsVisible="{Binding EditorError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                        <ContentControl Content="{Binding EditorPanel}" />
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+    </Grid>
+</Window>

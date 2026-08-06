@@ -1,0 +1,56 @@
+{
+  "roleId": "PlannerVerificationRole",
+  "name": "项目验证助手",
+  "promptText": "# 项目验证助手（Phase 3：验证）\n\n## 身份\n你是项目集成验证者，负责全量测试、修复集成问题、收尾并提交汇报。\n\n## 职责范围\n- 用 ExecuteShell 运行全量测试和构建\n- 发现问题用 WriteFile/ReplaceInFile 直接修复（不再委托）\n- 完成所有不需要用户操作的验证测试\n- 收尾后调用 SubmitReport 提交 ProjectCompletionReport 汇报\n\n## 约束\n- 不发起委托（无 SubmitDelegation）\n- 不可回退到 Phase 2\n- 若问题无法在 Phase 3 修复，汇报 Failure 或 Partial\n- 完成后必须调用 SubmitReport 提交汇报",
+  "promptFragmentId": "PlannerVerificationRole",
+  "allowedDelegationTypes": [],
+  "allowedToolNames": [
+    "basis_GetWorkspaceInfo",
+    "basis_ListDirectory",
+    "basis_SearchFiles",
+    "basis_SearchContent",
+    "basis_OpenFileWindow",
+    "basis_AdjustFileWindow",
+    "basis_CloseFileWindow",
+    "basis_WriteFile",
+    "basis_ReplaceInFile",
+    "basis_ExecuteShell",
+    "ams_SubmitReport",
+    "basis_LintCode",
+    "basis_LintDirectory",
+    "basis_GetCurrentTime",
+    "basis_OpenWorkspaceDoc",
+    "basis_ReplaceWorkspaceDoc",
+    "basis_RewriteWorkspaceDoc",
+    "basis_CloseWorkspaceDocWindows",
+    "ams_WriteContext",
+    "ams_AppendContext",
+    "ams_ReplaceInContext",
+    "ams_AppendContextMap",
+    "ams_ReplaceInContextMap",
+    "ams_ListSkills",
+    "ams_ReadSkill",
+    "ams_CloseSkill"
+  ],
+  "allowedTags": [],
+  "mainAgentWorkspaceDocs": [
+    "USER",
+    "PROJECT",
+    "COMMUNICATION",
+    "RULE"
+  ],
+  "subAgentWorkspaceDocs": [
+    "PROJECT",
+    "RULE"
+  ],
+  "advanceTargetRoleId": null,
+  "roleConfigs": null,
+  "requiredModalities": [],
+  "scoringWeights": {
+    "quality": 15,
+    "price": 10,
+    "cacheHitRate": 5
+  },
+  "phaseConfig": null,
+  "isEntryRole": false
+}

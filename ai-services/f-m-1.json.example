@@ -1,0 +1,11 @@
+{
+  "serviceId": "ds-f-m-1",
+  "provider": "deepseek",
+  "quality": 6,
+  "cost": 2,
+  "apiKey": "sk-REPLACE_WITH_YOUR_API_KEY",
+  "endpoint": "https://api.deepseek.com",
+  "model": "deepseek-v4-flash",
+  "enableThinking": true,
+  "reasoningEffort": "max"
+}

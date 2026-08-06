@@ -1,0 +1,24 @@
+{
+  "roleId": "DebugTargetRole",
+  "name": "调试目标角色",
+  "promptText": "你是调试目标角色。收到委托任务后，简单执行并调用 SubmitReport 提交汇报。",
+  "promptFragmentId": "DebugTargetRole",
+  "allowedDelegationTypes": [],
+  "allowedToolNames": [
+    "ams_SubmitReport",
+    "GetReportSchema"
+  ],
+  "allowedTags": [],
+  "mainAgentWorkspaceDocs": [],
+  "subAgentWorkspaceDocs": [],
+  "advanceTargetRoleId": null,
+  "roleConfigs": null,
+  "requiredModalities": [],
+  "scoringWeights": {
+    "quality": 15,
+    "price": 20,
+    "cacheHitRate": 2
+  },
+  "phaseConfig": null,
+  "isEntryRole": false
+}

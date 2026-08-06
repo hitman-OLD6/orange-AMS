@@ -1,0 +1,11 @@
+{
+  "id": "CodeImplementation",
+  "name": "代码实现委托委托工作流程提示词",
+  "versions": [
+    {
+      "version": "1.0.1",
+      "content": "## 代码实现工作流程\r\n1. 先理解现有代码再修改--打开文件窗口阅读相关实现\r\n2. 修改优先使用补丁式替换（ReplaceInFile），新建文件用 WriteFile\r\n3. 修改后执行构建或测试验证（ExecuteShell）\r\n4. 自验证节点：确保修改不引入编译错误\r\n5. 不得删除文件",
+      "isDraft": false
+    }
+  ]
+}

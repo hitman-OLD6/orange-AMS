@@ -1,0 +1,36 @@
+# 构建产物
+bin/
+obj/
+TestResults/
+*.user
+*.suo
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 旧版本与发布物
+orange-v1/
+orange-v1.zip
+
+# 内部工作区
+.ams-docs/
+.codebuddy/
+.ams/
+
+# 个人草稿
+口播稿.md
+草稿.md
+
+# 日志
+tests/_b.log
+
+# 密钥配置（真实 AI 服务配置不入库；*.json.example 模板保留）
+ai-services/**/*.json
+!ai-services/**/*.json.example
+ui/ai-services/**/*.json
+!ui/ai-services/**/*.json.example
+
+# docs 内部知识库目录（保留 docs/adr/ 架构决策记录）
+docs/*/
+!docs/adr/

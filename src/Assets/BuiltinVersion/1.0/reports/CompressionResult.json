@@ -1,0 +1,46 @@
+{
+  "typeId": "CompressionResult",
+  "name": "压缩结果",
+  "description": "上下文压缩完成结果",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "本次压缩做了什么"
+      },
+      "CreatedProjectionCount": {
+        "type": "integer",
+        "description": "新建投影数"
+      },
+      "UpdatedProjectionCount": {
+        "type": "integer",
+        "description": "更新投影数"
+      },
+      "DeletedProjectionCount": {
+        "type": "integer",
+        "description": "删除投影数"
+      },
+      "PreservedCriticalInfo": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "完整保留的关键信息摘要"
+      },
+      "Warnings": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "可能的信息损失或无法压缩项"
+      }
+    },
+    "required": [
+      "Summary",
+      "CreatedProjectionCount",
+      "UpdatedProjectionCount",
+      "DeletedProjectionCount"
+    ]
+  }
+}

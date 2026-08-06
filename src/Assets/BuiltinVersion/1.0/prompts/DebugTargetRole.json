@@ -1,0 +1,11 @@
+{
+  "id": "DebugTargetRole",
+  "name": "调试目标角色角色提示词",
+  "versions": [
+    {
+      "version": "1.0.1",
+      "content": "你是调试目标角色。收到委托任务后，简单执行并调用 SubmitReport 提交汇报。",
+      "isDraft": false
+    }
+  ]
+}

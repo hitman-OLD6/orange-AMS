@@ -1,0 +1,11 @@
+{
+  "id": "CodeSearch",
+  "name": "代码搜索委托委托工作流程提示词",
+  "versions": [
+    {
+      "version": "1.0.1",
+      "content": "## 代码搜索流程\r\n1. 分析目标：从 Target/Purpose 提炼搜索关键词，规划搜索条件\r\n2. 执行搜索：SearchFiles/SearchContent 定位相关文件\r\n3. 粗读：打开文件窗口快速浏览（文件头部、类/函数声明），不需要逐行阅读实现\r\n4. 汇总：文件路径列表 + 各文件简要说明",
+      "isDraft": false
+    }
+  ]
+}

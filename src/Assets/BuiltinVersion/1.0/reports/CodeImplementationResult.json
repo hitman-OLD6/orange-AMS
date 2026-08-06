@@ -1,0 +1,35 @@
+{
+  "typeId": "CodeImplementationResult",
+  "name": "代码实现结果",
+  "description": "代码实现委托的专属成功汇报，必须包含变更清单和验证方式。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Summary": {
+        "type": "string",
+        "description": "一句话描述实现结果"
+      },
+      "ChangedFiles": {
+        "type": "string",
+        "description": "变更清单：每项包含文件路径、变更类型和变更摘要"
+      },
+      "ImplementationNotes": {
+        "type": "string",
+        "description": "关键实现说明：接口、逻辑、规范遵循情况、重要取舍等"
+      },
+      "Payload": {
+        "type": "string",
+        "description": "辅助信息：新增类型/方法列表、迁移提示。不以完整代码文本为主要产物"
+      },
+      "VerificationMethod": {
+        "type": "string",
+        "description": "客观描述你是如何验证的：测试/编译/检查步骤。只描述验证方式，不给出委托者最终验收结论。"
+      }
+    },
+    "required": [
+      "Summary",
+      "ChangedFiles",
+      "VerificationMethod"
+    ]
+  }
+}

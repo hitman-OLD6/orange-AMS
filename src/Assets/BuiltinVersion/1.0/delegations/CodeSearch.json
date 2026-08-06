@@ -1,0 +1,40 @@
+{
+  "typeId": "CodeSearch",
+  "name": "代码搜索委托",
+  "description": "快速代码搜索任务。定位文件、符号位置、关键词分布。不做深度代码分析。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Target": {
+        "type": "string",
+        "description": "要搜索的符号/函数/类名或关键词"
+      },
+      "Scope": {
+        "type": "string",
+        "description": "搜索范围（可选，限定目录/文件类型）"
+      },
+      "Purpose": {
+        "type": "string",
+        "description": "搜索目标说明（为什么找它）"
+      }
+    },
+    "required": [
+      "Target"
+    ]
+  },
+  "reportDefinitionIds": [
+    "CodeSearchResult"
+  ],
+  "backendDefinitionId": "SubAgentBackend",
+  "backendConfigJson": {
+    "boundRoleId": "CodeSearcherRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": "## 代码搜索流程\r\n1. 分析目标：从 Target/Purpose 提炼搜索关键词，规划搜索条件\r\n2. 执行搜索：SearchFiles/SearchContent 定位相关文件\r\n3. 粗读：打开文件窗口快速浏览（文件头部、类/函数声明），不需要逐行阅读实现\r\n4. 汇总：文件路径列表 + 各文件简要说明",
+  "workflowPromptFragmentId": "CodeSearch",
+  "hooks": null,
+  "dynamicPromptScript": null
+}

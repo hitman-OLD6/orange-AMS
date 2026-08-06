@@ -1,0 +1,63 @@
+{
+  "typeId": "UITester",
+  "name": "UI 测试委托",
+  "description": "UI 自动化测试委托：子 Agent 自动预装 screen-ops-mcp-server，通过模拟屏幕操作（点击、输入、拖动等）测试应用界面，截图验证测试结果。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Goal": {
+        "type": "string",
+        "description": "委托目标，单一明确"
+      },
+      "Context": {
+        "type": "string",
+        "description": "背景信息"
+      },
+      "AppDescription": {
+        "type": "string",
+        "description": "要测试的应用描述（如何启动、是什么应用）"
+      },
+      "Constraints": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "约束条件"
+      },
+      "Deliverable": {
+        "type": "string",
+        "description": "期望的交付物"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "测试要点列表"
+      }
+    },
+    "required": [
+      "Goal",
+      "Deliverable"
+    ]
+  },
+  "reportDefinitionIds": [
+    "UITestResult"
+  ],
+  "backendDefinitionId": "McpEnhancedBackend",
+  "backendConfigJson": {
+    "mcpServerIds": [
+      "screen-ops-mcp-server"
+    ],
+    "skillIds": null,
+    "boundRoleId": "UITesterRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

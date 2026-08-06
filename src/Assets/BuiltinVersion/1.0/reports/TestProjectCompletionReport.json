@@ -1,0 +1,50 @@
+{
+  "typeId": "TestProjectCompletionReport",
+  "name": "测试项目完成汇报",
+  "description": "测试项目规划者完成三阶段工作后的结构化汇报",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Status": {
+        "type": "string",
+        "description": "完成状态（success/partial/failure）"
+      },
+      "Summary": {
+        "type": "string",
+        "description": "测试构建概述"
+      },
+      "TestedRequirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "本次测试达到的需求列表"
+      },
+      "TestPoints": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "测试要点列表+通过/失败状态"
+      },
+      "Issues": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "设计/架构问题列表，每项含描述+严重程度+位置引用"
+      },
+      "RemainingIssues": {
+        "type": "string",
+        "description": "遗留问题（可选）"
+      }
+    },
+    "required": [
+      "Status",
+      "Summary",
+      "TestedRequirements",
+      "TestPoints",
+      "Issues"
+    ]
+  }
+}

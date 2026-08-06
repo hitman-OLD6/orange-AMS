@@ -1,0 +1,41 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Orange.Ams.UI.Views.ReflectionFeedbackWindow"
+        Title="反思反馈"
+        Width="560" Height="440"
+        WindowStartupLocation="CenterOwner"
+        CanResize="False">
+
+    <StackPanel Margin="16" Spacing="12">
+
+        <TextBlock Text="发起反思前，请提供本次反思的反馈（可选，可留空直接发起）："
+                   TextWrapping="Wrap" />
+
+        <StackPanel Spacing="4">
+            <TextBlock Text="主要问题 / 反馈"
+                       FontWeight="Bold" />
+            <TextBlock Text="帮助反思者确定本次反思聚焦的主要问题"
+                       Foreground="#888888" FontSize="11" />
+            <TextBox x:Name="QuestionBox" Height="90" AcceptsReturn="True"
+                     PlaceholderText="例如：本次任务中 AdapterRole 的系统提示词导致目标理解偏差、多轮往返，请针对执行中暴露的问题优化相关提示词片段……" />
+        </StackPanel>
+
+        <StackPanel Spacing="4">
+            <TextBlock Text="Skill 生成/优化指示"
+                       FontWeight="Bold" />
+            <TextBlock Text="要求反思者生成或优化 skill（若指定，反思者将优先执行）"
+                       Foreground="#888888" FontSize="11" />
+            <TextBox x:Name="SkillBox" Height="90" AcceptsReturn="True"
+                     PlaceholderText="例如：将本次任务的实际工作流程沉淀为 skill；或优化已有 skill「xxx」……" />
+        </StackPanel>
+
+        <TextBlock Text="反馈仅为提示：反思者仍按提示词编写原则与 Skill 优化准则独立把关优化质量。"
+                   TextWrapping="Wrap" Foreground="#888888" FontSize="11" />
+
+        <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Center">
+            <Button x:Name="OkButton" Content="确定并反思" Width="130" Click="OkButton_Click" />
+            <Button x:Name="CancelButton" Content="取消" Width="100" Click="CancelButton_Click" />
+        </StackPanel>
+
+    </StackPanel>
+</Window>

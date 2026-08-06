@@ -1,0 +1,55 @@
+{
+  "typeId": "GenericOperation",
+  "name": "通用操作委托",
+  "description": "描述「要怎么做」的通用操作委托。适用于没有专业委托类型适配的操作任务。",
+  "delegationCategory": "Operation",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Task": {
+        "type": "string",
+        "description": "实现任务描述"
+      },
+      "Context": {
+        "type": "string",
+        "description": "背景信息"
+      },
+      "Constraints": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "约束条件"
+      },
+      "AcceptanceCriteria": {
+        "type": "string",
+        "description": "验收标准"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "操作需求列表"
+      }
+    },
+    "required": [
+      "Task",
+      "AcceptanceCriteria"
+    ]
+  },
+  "reportDefinitionIds": [
+    "GenericOperationResult"
+  ],
+  "backendDefinitionId": "SubAgentBackend",
+  "backendConfigJson": {
+    "boundRoleId": "GeneralBusinessRole",
+    "delegationConfigs": null,
+    "timeoutSeconds": null,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

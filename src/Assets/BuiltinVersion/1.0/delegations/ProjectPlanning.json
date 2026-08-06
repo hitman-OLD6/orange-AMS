@@ -1,0 +1,54 @@
+{
+  "typeId": "ProjectPlanning",
+  "name": "项目规划",
+  "description": "小型编程项目规划者--三阶段（规划->执行->验证）完成编程项目。适用于估计代码量 >= 500 行的项目。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Task": {
+        "type": "string",
+        "description": "项目主需求描述"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "需求细则列表"
+      },
+      "ExistingContext": {
+        "type": "string",
+        "description": "现有上下文（可选，如已有代码/架构/约束等）"
+      }
+    },
+    "required": [
+      "Task"
+    ]
+  },
+  "reportDefinitionIds": [
+    "ProjectCompletionReport"
+  ],
+  "backendDefinitionId": "ProjectPlannerBackend",
+  "backendConfigJson": {
+    "phaseManagement": {
+      "phaseRoleIds": [
+        "PlannerPlanningRole",
+        "PlannerExecutionRole",
+        "PlannerVerificationRole"
+      ],
+      "maxLoopCount": null,
+      "exitPhaseIndex": null,
+      "isolatedPhaseIndices": null,
+      "hiddenPhaseIndices": null,
+      "dailyPhaseIndex": null,
+      "reviewPhaseIndex": null
+    },
+    "timeoutSeconds": 18000,
+    "grillTimeoutSeconds": null
+  },
+  "workflowPrompt": null,
+  "workflowPromptFragmentId": null,
+  "hooks": null,
+  "dynamicPromptScript": null
+}

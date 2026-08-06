@@ -1,0 +1,35 @@
+{
+  "typeId": "WebSummaryResult",
+  "name": "网页总结结果",
+  "description": "网页总结委托的专属成功汇报，必须包含总结摘要和关键要点。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Url": {
+        "type": "string",
+        "description": "网页 URL"
+      },
+      "Title": {
+        "type": "string",
+        "description": "网页标题"
+      },
+      "Summary": {
+        "type": "string",
+        "description": "总结摘要：一句话概括网页核心内容"
+      },
+      "KeyPoints": {
+        "type": "string",
+        "description": "关键要点：3-8 条核心要点（事实、数据、结论）"
+      },
+      "Uncertainty": {
+        "type": "string",
+        "description": "不确定信息：页面缺失、可能过期、存在冲突的内容"
+      }
+    },
+    "required": [
+      "Url",
+      "Summary",
+      "KeyPoints"
+    ]
+  }
+}
