@@ -1,3 +1,5 @@
+using Orange.Ams.Handles;
+
 namespace Orange.Ams.Bridges;
 
 /// <summary>
@@ -11,6 +13,7 @@ public sealed class BridgeModule : BridgeModuleBase
     private readonly IOutputRenderer _renderer;
     private BridgeSystem? _bridgeSystem;
     private Task? _runFlowTask;
+    private AgentHandle? _rootHandle;
 
     /// <summary>输出渲染器（同程序集内 BridgeSystem 访问）。</summary>
     internal IOutputRenderer Renderer => _renderer;
@@ -38,14 +41,17 @@ public sealed class BridgeModule : BridgeModuleBase
 
     /// <summary>
     /// 非阻塞启动核心流程 + 事件循环（后台任务），立即返回。
-    /// 直接转发 ct（不包装内部 CTS）——ct 是 agent 流程内所有异步任务的统一中止标记。
+    /// 经根 agent 句柄启动（QB7-a）：宿主创建根句柄（不入管理器，句柄树根 Q10b），
+    /// Initialize 链接宿主 ct（Q9a：ct 包装——取消传播等价于直接转发），经 AgentFlow.RunAsync 启动主循环。
     /// 注意：与 DebugSystem.RunAsync 互斥——两者都会启动 RunFlowSystem.RunAsync，
     /// 同时调用会导致 SingleReader Channel 抛异常。
     /// </summary>
     public override void Start(CancellationToken ct)
     {
         _bridgeSystem!.ResetIdle();
-        _runFlowTask = Task.Run(() => Owner!.AgentFlow!.FlowSystem!.RunAsync(ct), ct);
+        _rootHandle = new AgentHandle("root-agent");
+        _rootHandle.Initialize(ct);
+        _runFlowTask = Owner!.AgentFlow!.RunAsync(_rootHandle);
     }
 
     /// <summary>

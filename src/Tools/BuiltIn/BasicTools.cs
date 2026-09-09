@@ -1,3 +1,16 @@
+#if false
+// ═══════════════════════════════════════════
+//  封存：旧内置基础工具集（2026-08-09 工具包拆分，动态工具静态化 ADR 0041）
+//  拆分结果：
+//    - file-read  → FileReadTools（OpenFileWindow/AdjustFileWindow/CloseFileWindow）
+//    - file-op    → FileOpTools（WriteFile/ReplaceInFile/ListDirectory/CreateDirectory/DeleteFile）
+//    - file-find  → FileFindTools（SearchFiles/SearchContent）
+//    - workspace  → WorkspaceTools（GetWorkspaceInfo/GetCurrentTime）
+//    - shell      → ShellTools（ExecuteShell）
+//  共享辅助方法移入 ToolHelpers（internal static）。
+//  全名迁移：file-read_OpenFileWindow → file-read_OpenFileWindow 等。
+//  代码保留供追溯，不参与编译。
+// ═══════════════════════════════════════════
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
@@ -120,7 +133,7 @@ public static class BasicTools
 
     // ── 受保护目录（硬拦截，includeIgnored 不可绕过） ──
     // .ams 目录分层保护：
-    //   - archives/ + tkb/ → 读写全拦截（包含归档敏感数据和数据库）
+    //   - archives/ → 读写全拦截（归档敏感数据）；tkb/ → 保留拦截（TKB 存储已移除，防历史残留目录被读写）
     //   - context/ → 允许 OpenFileWindow 读取（CONTEXT 可读），写入拦截（仅 CONTEXT 工具可写）
     //   - skills/ → 禁止 OpenFileWindow 直接读取（skill 内容一律经 ReadSkill 受控注入，防对话历史中间读 skill）；
     //               仅允许搜索/列表（SearchableSubDirs），写入拦截（仅 skill 工具专用放行）
@@ -157,10 +170,13 @@ public static class BasicTools
             var workspaceRoot = context.Agent.Config!.WorkspaceRoot;
             var resolved = ResolvePath(workspaceRoot, path);
 
-            // 受保护目录（archives/tkb）：静默拒绝。.ams/context/ 允许读取（CONTEXT 只读）
+            // 工作区边界：读也限工作区内（读写对称，路径边界裁定 2026-08-09 QI10-a）
+            if (!IsInsideWorkspace(workspaceRoot, resolved))
+                return ToolResult.Error(context.ToolCallId, $"文件不存在: {path}");
+            // 受保护目录（archives；tkb 为 TKB 移除后保留的防御性拦截）：静默拒绝。.ams/context/ 允许读取（CONTEXT 只读）
             if (IsInReadProtectedDirectory(resolved, workspaceRoot))
                 return ToolResult.Error(context.ToolCallId, $"文件不存在: {path}");
-            // 工作区文档保护：只能经 basis_OpenWorkspaceDoc 访问（静默拒绝）
+            // 工作区文档保护：只能经 workspace-doc_OpenWorkspaceDoc 访问（静默拒绝）
             if (IsWorkspaceDocFile(workspaceRoot, resolved))
                 return ToolResult.Error(context.ToolCallId, $"文件不存在: {path}");
 
@@ -344,7 +360,7 @@ public static class BasicTools
                 Patch = oldContent,
                 AgentId = context.Agent.Id.ToString("N"),
                 DelegationId = FileHistoryModule.ResolveCurrentDelegationId(context.Agent),
-                ToolName = "basis_WriteFile",
+                ToolName = "file-op_WriteFile",
             }, oldContent);
 
             return new { path = resolved, action = "written", bytes = Encoding.UTF8.GetByteCount(content) };
@@ -412,7 +428,7 @@ public static class BasicTools
                 NewText = normalizedNewText,
                 AgentId = context.Agent.Id.ToString("N"),
                 DelegationId = FileHistoryModule.ResolveCurrentDelegationId(context.Agent),
-                ToolName = "basis_ReplaceInFile",
+                ToolName = "file-op_ReplaceInFile",
             }, content);
 
             return new { path = resolved, action = "replaced", occurrences = 1 };
@@ -572,7 +588,7 @@ public static class BasicTools
                 Patch = oldContent,
                 AgentId = context.Agent.Id.ToString("N"),
                 DelegationId = FileHistoryModule.ResolveCurrentDelegationId(context.Agent),
-                ToolName = "basis_DeleteFile",
+                ToolName = "file-op_DeleteFile",
             }, oldContent);
 
             return new { path = resolved, action = "deleted" };
@@ -992,7 +1008,7 @@ public static class BasicTools
     }
 
     // ═══════════════════════════════════════════
-    //  时间工具（basis 包，全名 basis_GetCurrentTime）
+    //  时间工具（basis 包，全名 workspace_GetCurrentTime）
     // ═══════════════════════════════════════════
 
     [ToolFunction("获取指定时区的当前日期和时间")]
@@ -1174,7 +1190,7 @@ public static class BasicTools
         return parts.Any(p => ProtectedDirs.Contains(p));
     }
 
-    /// <summary>检查路径是否在不可读的受保护子目录内（.ams/archives/ 或 .ams/tkb/）。.ams/context/ 与 .ams/skills/ 允许只读。</summary>
+    /// <summary>检查路径是否在不可读的受保护子目录内（.ams/archives/ 或 .ams/tkb/，后者为 TKB 移除后保留的防御性拦截）。.ams/context/ 与 .ams/skills/ 允许只读。</summary>
     private static bool IsInReadProtectedDirectory(string entryPath, string basePath)
     {
         var relative = Path.GetRelativePath(basePath, entryPath);
@@ -1209,10 +1225,10 @@ public static class BasicTools
             throw new UnauthorizedAccessException(
                 $"受保护目录: {originalPath}");
         // 工作区文档保护：根目录下的四个工作区文档（USER/PROJECT/COMMUNICATION/RULE.md）
-        // 只能经工作区文档工具（basis_OpenWorkspaceDoc 等）访问，通用读写工具一律拒绝
+        // 只能经工作区文档工具（workspace-doc_OpenWorkspaceDoc 等）访问，通用读写工具一律拒绝
         if (IsWorkspaceDocFile(workspaceRoot, resolvedPath))
             throw new UnauthorizedAccessException(
-                $"受保护工作区文档: {originalPath}（仅可通过 basis_OpenWorkspaceDoc 等工作区文档工具访问）");
+                $"受保护工作区文档: {originalPath}（仅可通过 workspace-doc_OpenWorkspaceDoc 等工作区文档工具访问）");
     }
 
     /// <summary>
@@ -1508,3 +1524,4 @@ public static class BasicTools
 
     private sealed record SearchHit(string RelativePath, int LineNumber, string MatchLine, List<string> Before, List<string> After);
 }
+#endif

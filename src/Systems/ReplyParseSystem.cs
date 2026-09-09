@@ -22,9 +22,12 @@ public sealed class ReplyParseSystem(ConversationModule host, Agent owner) : Sys
         var currentRoleId = Owner.Role?.RoleId ?? "";
         var now = DateTime.UtcNow;
 
-        // 有文本内容或有工具调用时，都创建 AssistantRecord
+        // 有文本内容、有工具调用、或有思考内容（[思考截断]）时，都创建 AssistantRecord。
+        // 思考截断（finish_reason="length" 且仅思考无正文无工具）也必须建——否则思考被丢弃，
+        // 无法经 reasoning_content 回传续写（R6 思考截断续写）。
         // （API 要求 tool 消息前必须有带 tool_calls 的 assistant 消息）
-        if (!string.IsNullOrEmpty(response.Content) || response.ToolCalls is { Count: > 0 })
+        if (!string.IsNullOrEmpty(response.Content) || response.ToolCalls is { Count: > 0 }
+            || !string.IsNullOrEmpty(response.ThinkingContent))
         {
             var assistantRecord = new AssistantRecord(
                 $"{parseEntry.BuildId}#assistant",
@@ -39,24 +42,16 @@ public sealed class ReplyParseSystem(ConversationModule host, Agent owner) : Sys
         {
             string defaultLayer = Owner.ToolRegistry!.AllocateLayer();
             var layersToExecute = new HashSet<string>();
+            var toolHandles = new List<ToolCallHandle>();
 
             foreach (var toolCall in response.ToolCalls)
             {
                 // 解析参数，提取 layer（简化模型：layer 参数不再注入，保留提取逻辑剥离 LLM 幻觉的 layer 参数）
                 var (layer, cleanArgs) = ExtractProtocolParams(toolCall.ArgumentsJson);
 
-                // 工具 Schema 后置模式（ADR 0039）：从 wrapper arguments 中解包真实工具名和参数
-                string functionName;
-                string realArgs;
-                if (Owner.Config!.UseToolCatalog)
-                {
-                    (functionName, realArgs) = UnwrapToolCall(cleanArgs);
-                }
-                else
-                {
-                    functionName = toolCall.FunctionName;
-                    realArgs = cleanArgs;
-                }
+                // 工具名与参数直接来自 tool_call（wrapper 方案 ADR 0039 已废弃）
+                var functionName = toolCall.FunctionName;
+                var realArgs = cleanArgs;
 
                 // LLM 指定用指定的，否则用默认（简化模型下 layer 恒为 null，所有 tool_call 共享 defaultLayer）
                 var actualLayer = layer ?? defaultLayer;
@@ -111,17 +106,20 @@ public sealed class ReplyParseSystem(ConversationModule host, Agent owner) : Sys
                     ? Timeout.InfiniteTimeSpan
                     : function?.Timeout ?? Owner.Config!.DefaultToolTimeout;
 
-                // 构造 ToolCallHandle（简化模型：传 actualLayer 而非 layer，确保 context.LayerId 始终有效）
-                var handle = new ToolCallHandle(
+                // 经 AT 申请未初始化 ToolCallHandle（申请即注册，父句柄 = 本 agent 主句柄）
+                // 简化模型：传 actualLayer 而非 layer，确保 context.LayerId 始终有效
+                var (handle, _) = Owner.AgentTask!.CreateToolHandle(
+                    Owner.MainHandle!,
                     toolCall.Id,
                     functionName,
                     realArgs,
                     parseEntry,
-                    ct,
                     timeout,
-                    actualLayer);
+                    actualLayer,
+                    ct);
 
                 Owner.ToolRegistry!.RegisterToolCall(actualLayer, handle);
+                toolHandles.Add(handle);
                 layersToExecute.Add(actualLayer);
             }
 
@@ -137,7 +135,7 @@ public sealed class ReplyParseSystem(ConversationModule host, Agent owner) : Sys
                 }
             }
 
-            return Task.FromResult(new ParseResult(true, parseEntry));
+            return Task.FromResult(new ParseResult(true, parseEntry, toolHandles));
         }
         else
         {
@@ -175,32 +173,6 @@ public sealed class ReplyParseSystem(ConversationModule host, Agent owner) : Sys
             System.Diagnostics.Debug.WriteLine(
                 $"[ReplyParseSystem] ExtractProtocolParams 解析失败: {ex.Message}, 原始: {argumentsJson}");
             return (layer, argumentsJson);
-        }
-    }
-
-    /// <summary>从 wrapper tool 的参数中解包真实工具名和参数（ADR 0039 工具 Schema 后置模式）。</summary>
-    /// <param name="wrapperArgsJson">wrapper tool 的参数 JSON，格式为 {toolid: string, arguments: object}。</param>
-    /// <returns>(toolid, realArgs)。解析失败时返回 ("", "{}")，让"工具未注册"路径自然处理。</returns>
-    private static (string toolid, string realArgs) UnwrapToolCall(string wrapperArgsJson)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(wrapperArgsJson);
-            var toolid = doc.RootElement.TryGetProperty("toolid", out var toolidEl)
-                && toolidEl.ValueKind == JsonValueKind.String
-                    ? toolidEl.GetString() ?? ""
-                    : "";
-            var realArgs = doc.RootElement.TryGetProperty("arguments", out var argsEl)
-                && argsEl.ValueKind == JsonValueKind.Object
-                    ? JsonSerializer.Serialize(argsEl)
-                    : "{}";
-            return (toolid, realArgs);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(
-                $"[ReplyParseSystem] UnwrapToolCall 解析失败: {ex.Message}, 原始: {wrapperArgsJson}");
-            return ("", "{}");
         }
     }
 

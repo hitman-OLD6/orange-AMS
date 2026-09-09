@@ -21,8 +21,11 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
     /// <summary>.ams-docs 根目录绝对路径（注册表所在目录）。</summary>
     public string DocsRoot { get; private set; } = string.Empty;
 
-    /// <summary>是否为主 agent（主 agent 负责根目录创建+注册表初始化）。</summary>
+    /// <summary>是否为主 agent（主 agent 负责根目录创建+注册表初始化+递归自愈）。</summary>
     internal bool IsMainAgent { get; private set; }
+
+    /// <summary>递归自愈节流标记：docsRoot 目录树最大最后写入时间。仅主 agent 使用，不归档（读档后首次 Build 全扫一次）。</summary>
+    private DateTime _lastSelfHealMaxWriteTimeUtc = DateTime.MinValue;
 
     /// <summary>注册表 markdown 路径。</summary>
     private string RegistryMdPath => Path.Combine(DocsRoot, "registry.md");
@@ -32,6 +35,12 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
 
     /// <summary>需求文档文件名（固定）。</summary>
     private const string DocFileName = "需求文档.md";
+
+    /// <summary>占位标题（未撰写）——子 agent 创建时需求文档尚未撰写。2026-08-16 裁定：原"待定"改称，语义更精确。</summary>
+    private const string UnwrittenPlaceholder = "未撰写";
+
+    /// <summary>旧占位标题（待定）——兼容旧数据识别（自愈迁移用）。</summary>
+    private const string LegacyPlaceholder = "待定";
 
     /// <summary>运行时构造（工厂方法使用）。</summary>
     private DocManagerModule(string docRootPath, string docsRoot, bool isMainAgent)
@@ -92,11 +101,11 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
 
         Directory.CreateDirectory(docRootPath);
 
-        // 创建空白需求文档
+        // 创建空白需求文档（占位标题"未撰写"）
         var docPath = Path.Combine(docRootPath, DocFileName);
         if (!File.Exists(docPath))
         {
-            WriteAllTextWithRetry(docPath, "# 待定\n");
+            WriteAllTextWithRetry(docPath, $"# {UnwrittenPlaceholder}\n");
         }
 
         // 从父 DocRootPath 提取父 agent ID
@@ -104,10 +113,10 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
 
         var module = new DocManagerModule(docRootPath, docsRoot, isMainAgent: false);
 
-        // 注册到注册表
+        // 注册到注册表（占位标题"未撰写"）
         var workspaceRoot = Path.GetDirectoryName(docsRoot)!;
         var relativeDocPath = Path.GetRelativePath(workspaceRoot, docPath);
-        module.AddToRegistry(childAgentId, "待定", relativeDocPath, parentAgentId);
+        module.AddToRegistry(childAgentId, UnwrittenPlaceholder, relativeDocPath, parentAgentId);
 
         return module;
     }
@@ -122,6 +131,31 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
         return new DocManagerModule(childDocManager.DocRootPath, childDocManager.DocsRoot, isMainAgent: false);
     }
 
+    /// <summary>
+    /// 为管理者 grill 的临时对齐者创建 DocManagerModule（per-delegation 需求文档落点）。
+    /// 落点 `.ams-docs/{managerId}/{delegationId}/需求文档.md`——管理者独立 AT 无父目录，按委托分子目录。
+    /// </summary>
+    public static DocManagerModule CreateForManagerDelegation(string workspaceRoot, string managerId, string delegationId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(managerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(delegationId);
+
+        var docsRoot = Path.Combine(workspaceRoot, ".ams-docs");
+        var docRootPath = Path.Combine(docsRoot, managerId, delegationId);
+
+        Directory.CreateDirectory(docRootPath);
+
+        // 创建空白需求文档（占位标题"未撰写"）
+        var docPath = Path.Combine(docRootPath, DocFileName);
+        if (!File.Exists(docPath))
+        {
+            WriteAllTextWithRetry(docPath, $"# {UnwrittenPlaceholder}\n");
+        }
+
+        return new DocManagerModule(docRootPath, docsRoot, isMainAgent: false);
+    }
+
     // ═══════════════════════════════════════════
     //  内部 API
     // ═══════════════════════════════════════════
@@ -133,14 +167,14 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
         return FindDocInDir(DocRootPath) ?? Path.Combine(DocRootPath, DocFileName);
     }
 
-    /// <summary>检查文档是否存在且内容非空。</summary>
+    /// <summary>检查文档是否存在且内容非空（占位文档「# 未撰写 / # 待定 / 空」视为未撰写，review 修复守门失效）。</summary>
     public bool IsDocumentNonEmpty(string agentId)
     {
         var path = FindDocInDir(DocRootPath);
         if (path is null)
             return false;
         var content = ReadAllTextWithRetry(path);
-        return !string.IsNullOrWhiteSpace(content);
+        return !IsPlaceholderOnlyContent(content);
     }
 
     /// <summary>获取子 agent 文档路径列表（遍历 DocRootPath 下的子目录，动态查找 .md 文件）。</summary>
@@ -176,8 +210,12 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
         // 查找自身目录中的 .md 文件（Build 和标题同步共用一次扫描）
         var ownDocPath = FindDocInDir(DocRootPath);
 
-        // 标题惰性同步
-        SyncTitleFromDocument(ownDocPath);
+        // 标题同步：主 agent 执行递归自愈（全量标题同步 + 补注册 + 空壳迁移）；
+        // 子 agent/临时父仅同步自身标题（已归档 agent 的标题由父侧自愈覆盖）。
+        if (IsMainAgent)
+            RunRegistrySelfHeal();
+        else
+            SyncTitleFromDocument(ownDocPath);
 
         // 计算相对路径并统一为正斜杠（LLM 友好，避免 JSON 转义问题）
         var relativeDocDir = ToForwardSlash(Path.GetRelativePath(workspaceRoot, DocRootPath));
@@ -214,7 +252,7 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
         sb.AppendLine();
         if (relativeOwnDoc is not null)
         {
-            var titleStr = ownTitle is not null && ownTitle != "待定"
+            var titleStr = !IsPlaceholderTitle(ownTitle)
                 ? $"（{ownTitle}）"
                 : "";
             sb.AppendLine($"你的需求文档{titleStr}路径：`{relativeOwnDoc}`");
@@ -243,7 +281,7 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
 
         var fragmentId = Guid.NewGuid().ToString();
         var fragment = new Fragment(fragmentId, sb.ToString());
-        var message = new Message(fragmentId + "#doc-location", AuthorRole.System, new[] { fragment });
+        var message = new Message(fragmentId + "#doc-location", AuthorRole.User, new[] { fragment });
         message.Tags.Add("doc-location");
         var entry = new SingleMessageEntry(fragmentId + "#doc-location-entry", message);
         operations.Add(new InjectOperation("doc-location", entry));
@@ -346,14 +384,23 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
         }
     }
 
-    /// <summary>从文档首行提取标题并惰性同步到注册表。</summary>
+    /// <summary>从文档首行提取标题并同步到注册表（仅自身文档）。</summary>
     private void SyncTitleFromDocument(string? docPath)
     {
         if (docPath is null)
             return;
 
         var agentId = new DirectoryInfo(DocRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)).Name;
+        var title = ExtractTitleFromFirstLine(docPath);
+        if (title is null)
+            return;
 
+        UpdateRegistryTitle(agentId, title);
+    }
+
+    /// <summary>从文档首行提取标题（`# 标题` 或首行文本）。读取失败/无首行返回 null。</summary>
+    private static string? ExtractTitleFromFirstLine(string docPath)
+    {
         try
         {
             string? firstLine = null;
@@ -364,7 +411,7 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
             }
 
             if (firstLine is null)
-                return;
+                return null;
 
             // 提取 `# 标题` 中的标题
             string title;
@@ -373,15 +420,141 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
             else
                 title = firstLine.Trim();
 
-            if (string.IsNullOrEmpty(title))
-                return;
-
-            UpdateRegistryTitle(agentId, title);
+            return string.IsNullOrEmpty(title) ? null : title;
         }
         catch
         {
-            // 文件读取失败不阻塞 Build()
+            // 文件读取失败返回 null（不阻塞调用方）
+            return null;
         }
+    }
+
+    /// <summary>判断标题是否为占位标题（未撰写/旧待定）。占位标题在位置提示中不显示。</summary>
+    private static bool IsPlaceholderTitle(string? title)
+        => title is null || string.Equals(title, UnwrittenPlaceholder, StringComparison.Ordinal) || string.Equals(title, LegacyPlaceholder, StringComparison.Ordinal);
+
+    /// <summary>
+    /// 主 agent 递归自愈：遍历 `.ams-docs/` 全部顶层目录的文档树，
+    /// 同步标题到注册表 + 补注册缺失条目 + 空壳（仅占位标题）自愈迁移。
+    /// 节流：仅当目录树最后写入时间自上次扫描后有变化才重扫。
+    /// 失败不阻塞 Build()。
+    /// </summary>
+    private void RunRegistrySelfHeal()
+    {
+        try
+        {
+            if (!Directory.Exists(DocsRoot))
+                return;
+
+            // 节流：目录树最大最后写入时间未变化则跳过
+            var maxWriteTime = GetTreeMaxWriteTimeUtc(DocsRoot);
+            if (maxWriteTime <= _lastSelfHealMaxWriteTimeUtc)
+                return;
+            _lastSelfHealMaxWriteTimeUtc = maxWriteTime;
+
+            var workspaceRoot = Path.GetDirectoryName(DocsRoot)!;
+            var entries = ReadRegistryJson();
+            var byAgentId = new Dictionary<string, RegistryEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in entries)
+                byAgentId[e.AgentId] = e;
+
+            foreach (var topDir in Directory.GetDirectories(DocsRoot))
+            {
+                foreach (var docPath in Directory.GetFiles(topDir, "*.md", SearchOption.AllDirectories))
+                {
+                    if (string.Equals(Path.GetFileName(docPath), "registry.md", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var docDir = Path.GetDirectoryName(docPath)!;
+                    var agentId = new DirectoryInfo(docDir).Name;
+
+                    // 空壳识别 + 自愈迁移（旧 `# 待定` 首行 → `# 未撰写`）
+                    var content = ReadAllTextWithRetry(docPath);
+                    if (IsPlaceholderOnlyContent(content))
+                    {
+                        var firstLine = ExtractTitleFromFirstLine(docPath);
+                        if (!string.Equals(firstLine, UnwrittenPlaceholder, StringComparison.Ordinal))
+                        {
+                            var newContent = ReplaceFirstHeading(content, UnwrittenPlaceholder);
+                            WriteAllTextWithRetry(docPath, newContent);
+                        }
+                    }
+
+                    var title = ExtractTitleFromFirstLine(docPath);
+                    if (title is null)
+                        continue;
+
+                    // parentAgentId 由目录层级推导：文档目录的父目录名；父为 DocsRoot 顶层时为 null
+                    var parentDir = Path.GetDirectoryName(docDir);
+                    var parentAgentId = parentDir is not null && !PathEquals(parentDir, DocsRoot)
+                        ? new DirectoryInfo(parentDir).Name
+                        : null;
+
+                    if (byAgentId.TryGetValue(agentId, out var existing))
+                    {
+                        if (!string.Equals(existing.Title, title, StringComparison.Ordinal))
+                            UpdateRegistryTitle(agentId, title);
+                    }
+                    else
+                    {
+                        // 补注册缺失条目（parentAgentId 按目录层级）
+                        var relativeDocPath = Path.GetRelativePath(workspaceRoot, docPath);
+                        AddToRegistry(agentId, title, relativeDocPath, parentAgentId);
+                        entries = ReadRegistryJson();
+                        byAgentId = entries.ToDictionary(e => e.AgentId, StringComparer.OrdinalIgnoreCase);
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // 自愈失败不阻塞 Build()
+        }
+    }
+
+    /// <summary>判断文档内容是否仅含占位标题（空壳）：`# 未撰写`/`# 待定` 或空文件。</summary>
+    private static bool IsPlaceholderOnlyContent(string content)
+    {
+        var trimmed = content.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return true;
+
+        var firstLine = trimmed.Split('\n')[0].Trim();
+        return firstLine == $"# {UnwrittenPlaceholder}" || firstLine == $"# {LegacyPlaceholder}";
+    }
+
+    /// <summary>将文档首个一级标题替换为指定标题，保留其余内容。</summary>
+    private static string ReplaceFirstHeading(string content, string newTitle)
+    {
+        var lines = content.Replace("\r\n", "\n").Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var line = lines[i].Trim();
+            if (line.StartsWith("# ", StringComparison.Ordinal))
+            {
+                lines[i] = $"# {newTitle}";
+                return string.Join('\n', lines);
+            }
+        }
+        // 无标题行：直接前置
+        return $"# {newTitle}\n{content}";
+    }
+
+    /// <summary>目录树最大最后写入时间（docsRoot 下所有文件/目录的 LastWriteTimeUtc 最大值）。</summary>
+    private static DateTime GetTreeMaxWriteTimeUtc(string root)
+    {
+        var max = Directory.GetLastWriteTimeUtc(root);
+        foreach (var file in Directory.GetFiles(root, "*", SearchOption.AllDirectories))
+        {
+            var t = File.GetLastWriteTimeUtc(file);
+            if (t > max) max = t;
+        }
+        foreach (var dir in Directory.GetDirectories(root, "*", SearchOption.AllDirectories))
+        {
+            var t = Directory.GetLastWriteTimeUtc(dir);
+            if (t > max) max = t;
+        }
+        return max;
     }
 
     // ═══════════════════════════════════════════
@@ -400,7 +573,31 @@ public sealed class DocManagerModule : ModuleBase, IContextContributor
         DocRootPath = reader.ReadString("docRootPath");
         DocsRoot = reader.ReadString("docsRoot");
         IsMainAgent = reader.ReadBool("isMainAgent");
+
+        // 路径重定位：工作区移动后，将归档的 .ams-docs 前缀（旧工作区）替换为新工作区。
+        // 路径边界裁定 2026-08-09 QI9-a：兼容旧档，移动工作区后功能不受影响。
+        if (Owner?.Config?.WorkspaceRoot is { Length: > 0 } currentRoot
+            && !string.IsNullOrEmpty(DocsRoot))
+        {
+            // 旧工作区 = DocsRoot 的父目录（DocsRoot 形如 {旧workspaceRoot}/.ams-docs）
+            var oldWorkspace = Path.GetDirectoryName(DocsRoot);
+            if (oldWorkspace is { Length: > 0 }
+                && !PathEquals(oldWorkspace, currentRoot))
+            {
+                var relativeDocs = Path.GetRelativePath(oldWorkspace, DocsRoot);
+                var relativeDocRoot = Path.GetRelativePath(oldWorkspace, DocRootPath);
+                DocsRoot = Path.Combine(currentRoot, relativeDocs);
+                DocRootPath = Path.Combine(currentRoot, relativeDocRoot);
+            }
+        }
     }
+
+    /// <summary>忽略大小写、去尾分隔符的路径相等比较。</summary>
+    private static bool PathEquals(string a, string b)
+        => string.Equals(
+            Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
 
     // ═══════════════════════════════════════════
     //  并发安全文件 I/O（FileShare.ReadWrite + 重试 + 原子写入）

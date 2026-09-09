@@ -13,31 +13,27 @@ namespace Orange.Ams.Tests;
 /// 元工具（CreateTool / LoadToolPackage / loader 协议）测试——
 /// 覆盖 ToolPackageStore（磁盘层）/ ScriptToolLoader（Roslyn 编译）/ CreateTool / LoadToolPackage 事务性重载 / DynamicToolModule 增强 / ToolPackageRegistry 扩展。
 /// </summary>
-public class ToolMetaToolTests : IDisposable
+[Collection("ams-tests")]
+public class ToolMetaToolTests
 {
     private readonly string _tempRoot;
     private readonly Agent _agent;
 
-    public ToolMetaToolTests()
+    public ToolMetaToolTests(TestTempDirFixture fixture)
     {
         // 静态注册表隔离
         ToolPackageRegistry.Clear();
         FrameworkTagRegistry.Clear();
         ToolLoaderRegistry.Clear();
-        FrameworkTagRegistry.RegisterTags(new[] { "basis", "ams", "demo-tag" });
+        FrameworkTagRegistry.RegisterTags(new[] { "file-op", "demo-tag" });
         ToolLoaderRegistry.Register(ToolSourceType.Script, new ScriptToolLoader());
         ToolLoaderRegistry.Register(ToolSourceType.Assembly, new AssemblyToolLoader());
 
-        // 磁盘层隔离（独立临时目录）
-        _tempRoot = Path.Combine(Path.GetTempPath(), "ams-meta-tests-" + Guid.NewGuid().ToString("N")[..8]);
+        // 磁盘层隔离（虚拟根下独立临时目录，集合结束统一清理）
+        _tempRoot = fixture.CreateTempDir("ams-meta");
         ToolPackageStore.Configure(_tempRoot);
 
         _agent = TestAgentFactory.Create();
-    }
-
-    public void Dispose()
-    {
-        try { Directory.Delete(_tempRoot, recursive: true); } catch { }
     }
 
     // ═══════ 源码样例 ═══════

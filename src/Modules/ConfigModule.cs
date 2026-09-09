@@ -24,8 +24,9 @@ public sealed class ConfigModule : CoreModuleBase
     public ConfigSystem? ConfigSystem { get; private set; }
 
     /// <summary>
-    /// Workspace 根路径（归一化为绝对路径）。
-    /// 转发到自身 InstanceId 的 ConfigBase 取值；快照未就绪时返回当前目录。
+    /// Workspace 根路径（转发配置原始值，不归一化——归一化由消费方工具自行 GetFullPath）。
+    /// 快照未就绪或值为空时返回 exe 目录（AppContext.BaseDirectory，
+    /// 与 app 层 Environment.ResolveWorkspaceRoot 回退基一致，路径边界裁定 2026-08-09）。
     /// </summary>
     public string WorkspaceRoot
     {
@@ -37,7 +38,7 @@ public sealed class ConfigModule : CoreModuleBase
                 if (!string.IsNullOrWhiteSpace(root))
                     return root;
             }
-            return Path.GetFullPath(Directory.GetCurrentDirectory());
+            return Path.GetFullPath(AppContext.BaseDirectory);
         }
     }
 
@@ -56,32 +57,17 @@ public sealed class ConfigModule : CoreModuleBase
     }
 
     /// <summary>
-    /// 默认委托超时（默认 20 分钟）。
+    /// 默认委托超时（默认 30 分钟）。
     /// 委托类工具（SubmitDelegation/LoadAgentArchive/SubmitInquiry）的超时。
-    /// 转发到自身 InstanceId 的 ConfigBase 取值；快照未就绪时返回 20 分钟。
+    /// 转发到自身 InstanceId 的 ConfigBase 取值；快照未就绪时返回 30 分钟。
     /// </summary>
     public TimeSpan DefaultDelegationTimeout
     {
         get
         {
             if (TryGetOwnConfig(out var cfg) && cfg!.ContainsKey("defaultDelegationTimeout"))
-                return TimeSpan.FromSeconds(cfg.Get<double>("defaultDelegationTimeout", 1200));
-            return TimeSpan.FromMinutes(20);
-        }
-    }
-
-    /// <summary>
-    /// 是否启用工具 Schema 后置模式（ADR 0039，默认 false）。
-    /// true 时 tools 数组只含包装工具 call_tool，真实 schema 以 catalog 消息注入对话历史之后。
-    /// 转发到自身 InstanceId 的 ConfigBase 取值；快照未就绪时返回 false。
-    /// </summary>
-    public bool UseToolCatalog
-    {
-        get
-        {
-            if (TryGetOwnConfig(out var cfg) && cfg!.ContainsKey("useToolCatalog"))
-                return cfg.Get<bool>("useToolCatalog", false);
-            return false;
+                return TimeSpan.FromSeconds(cfg.Get<double>("defaultDelegationTimeout", 1800));
+            return TimeSpan.FromMinutes(30);
         }
     }
 
@@ -110,6 +96,21 @@ public sealed class ConfigModule : CoreModuleBase
         {
             if (TryGetOwnConfig(out var cfg) && cfg!.ContainsKey("reflectionMode"))
                 return cfg.Get<bool>("reflectionMode", false);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 启用文件窗口（ADR 0042，默认 false）：控制"窗口化 vs 直接阅读"二选一。
+    /// true 启用 file-window 包（窗口）、排除 file-read 包；false 反之。四层配置可覆盖。
+    /// 由 ToolRegistryModule 在 agent 新建时惰性冻结（首次可见性计算时拉取），agent 生命周期内不变。
+    /// </summary>
+    public bool EnableFileWindow
+    {
+        get
+        {
+            if (TryGetOwnConfig(out var cfg) && cfg!.ContainsKey("enableFileWindow"))
+                return cfg.Get<bool>("enableFileWindow", false);
             return false;
         }
     }

@@ -51,14 +51,13 @@ public class PhaseManagementModuleTests
     }
 
     [Fact]
-    public void GetVisibleTools_NoOwner_ReturnsEmpty()
+    public void PhaseManagement_静态化_不再贡献工具可见性()
     {
-        // 无 Owner -> 无法读取 RoleDefinition.AdvanceTargetRoleId -> 无可见工具
+        // ADR 0041：phased-planning 包由 Role 白名单静态提供，模块不再实现 IToolVisibilityContributor
         var config = LinearConfig(3);
         var module = new PhaseManagementModule(config);
 
-        var tools = module.GetVisibleTools();
-        Assert.Empty(tools);
+        Assert.IsNotType<Orange.Ams.Tools.IToolVisibilityContributor>(module, exactMatch: false);
     }
 
     [Fact]

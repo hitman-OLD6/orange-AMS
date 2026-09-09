@@ -13,8 +13,8 @@ public sealed class ContextPromptModule : ModuleBase, IContextContributor
     /// <summary>CONTEXT 工具名集合--用于检测 Role 白名单是否包含 CONTEXT 工具。</summary>
     private static readonly HashSet<string> s_contextToolNames = new()
     {
-        "ams_WriteContext", "ams_WriteContextMap", "ams_AppendContext", "ams_AppendContextMap",
-        "ams_ReplaceInContext", "ams_ReplaceInContextMap"
+        "context_WriteContext", "context_WriteContextMap", "context_AppendContext", "context_AppendContextMap",
+        "context_ReplaceInContext", "context_ReplaceInContextMap"
     };
 
     /// <summary>
@@ -88,7 +88,8 @@ public sealed class ContextPromptModule : ModuleBase, IContextContributor
 
         var fragmentId = Guid.NewGuid().ToString();
         var fragment = new Fragment(fragmentId, prompt);
-        var message = new Message(fragmentId + "#context-prompt", AuthorRole.System, new[] { fragment });
+        // grill-context-section-ordering：非唯一 system 改 user role（系统提示词唯一来源为指令模块基础指令）
+        var message = new Message(fragmentId + "#context-prompt", AuthorRole.User, new[] { fragment });
         message.Tags.Add("context-prompt");
         var entry = new SingleMessageEntry(fragmentId + "#context-prompt-entry", message);
         operations.Add(new InjectOperation("context-prompt", entry));

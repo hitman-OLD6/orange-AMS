@@ -22,8 +22,8 @@ public sealed class ToolFunctionFromDelegate : ToolFunction
         TimeSpan? timeout = null,
         RestoreStrategy restoreStrategy = RestoreStrategy.Normal,
         bool useDelegationTimeout = false,
-        int truncateArgumentsInHistory = 0)
-        : base(package, toolId, description, parameters, returnType, timeout, restoreStrategy, useDelegationTimeout, truncateArgumentsInHistory)
+        int historyRetentionCount = 0)
+        : base(package, toolId, description, parameters, returnType, timeout, restoreStrategy, useDelegationTimeout, historyRetentionCount)
     {
         _implementation = implementation ?? throw new ArgumentNullException(nameof(implementation));
     }
@@ -35,6 +35,6 @@ public sealed class ToolFunctionFromDelegate : ToolFunction
 
     public override ToolFunction WithParameters(ToolParameter[] parameters)
     {
-        return new ToolFunctionFromDelegate(Package, ToolId, Description, parameters, ReturnType, _implementation, Timeout, RestoreStrategy, UseDelegationTimeout, TruncateArgumentsInHistory);
+        return new ToolFunctionFromDelegate(Package, ToolId, Description, parameters, ReturnType, _implementation, Timeout, RestoreStrategy, UseDelegationTimeout, HistoryRetentionCount);
     }
 }

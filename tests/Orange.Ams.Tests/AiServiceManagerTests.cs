@@ -1,4 +1,5 @@
 using Orange.Ams.AiService;
+using Orange.Ams.Tests.TestHelpers;
 
 using Xunit;
 
@@ -9,8 +10,16 @@ using System.Text.Json.Nodes;
 /// <summary>
 /// AiServiceManager 单元测试——验证注册/查询/状态管理（public API）。
 /// </summary>
+[Collection("ams-tests")]
 public class AiServiceManagerTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public AiServiceManagerTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     /// <summary>测试用 client——不发送真实请求，仅用于注册测试。</summary>
     private class TestClient : IAiServiceClient
     {
@@ -80,7 +89,7 @@ public class AiServiceManagerTests
     [Fact]
     public void LoadFromDirectory_目录不存在_创建目录并生成占位文件()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"ams-aisvc-{Guid.NewGuid():N}");
+        var root = _fixture.CreateTempDir("ams-aisvc");
         var dir = Path.Combine(root, "ai-services");
 
         var manager = new AiServiceManager();
@@ -94,15 +103,14 @@ public class AiServiceManagerTests
         Assert.True(File.Exists(Path.Combine(dir, "qwen.example.json")));
         Assert.True(File.Exists(Path.Combine(dir, "volcengine.example.json")));
 
-        Directory.Delete(root, recursive: true);
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
     }
 
     [Fact]
     public void LoadFromDirectory_目录为空_生成占位文件()
     {
-        var root = Path.Combine(Path.GetTempPath(), $"ams-aisvc-{Guid.NewGuid():N}");
+        var root = _fixture.CreateTempDir("ams-aisvc");
         var dir = Path.Combine(root, "ai-services");
-        Directory.CreateDirectory(dir);
 
         var manager = new AiServiceManager();
 
@@ -122,6 +130,67 @@ public class AiServiceManagerTests
         Assert.Equal(5, placeholder["cost"]!.GetValue<int>());
         Assert.Contains("endpoint", placeholder.ToJsonString());
 
-        Directory.Delete(root, recursive: true);
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
+    }
+
+    [Fact]
+    public void Register_同名serviceId_抛异常()
+    {
+        var manager = new AiServiceManager();
+        manager.Register("dup-svc", new TestClient(), 8, 2);
+
+        var ex = Assert.Throws<DuplicateAiServiceIdException>(
+            () => manager.Register("dup-svc", new TestClient(), 9, 3));
+
+        Assert.Contains("dup-svc", ex.Message);
+    }
+
+    [Fact]
+    public void LoadFromDirectory_同名serviceId_fastFail()
+    {
+        var root = _fixture.CreateTempDir("ams-aisvc");
+        var dir = Path.Combine(root, "ai-services");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "a.json"), ServiceJson("dup-svc"));
+        File.WriteAllText(Path.Combine(dir, "b.json"), ServiceJson("dup-svc"));
+
+        var manager = new AiServiceManager();
+
+        var ex = Assert.Throws<DuplicateAiServiceIdException>(() => manager.LoadFromDirectory(root));
+
+        Assert.Contains("dup-svc", ex.Message);
+        Assert.Equal(0, manager.ServiceCount);
+    }
+
+    [Fact]
+    public void ReloadFromDirectory_同名serviceId_保留旧配置()
+    {
+        var root = _fixture.CreateTempDir("ams-aisvc");
+        var dir = Path.Combine(root, "ai-services");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "a.json"), ServiceJson("dup-svc"));
+        File.WriteAllText(Path.Combine(dir, "b.json"), ServiceJson("dup-svc"));
+
+        var manager = new AiServiceManager();
+        manager.Register("existing", new TestClient(), 8, 2);
+
+        Assert.Throws<DuplicateAiServiceIdException>(() => manager.ReloadFromDirectory(root));
+
+        // 旧配置保留，未被重名加载破坏
+        Assert.Equal(1, manager.ServiceCount);
+        Assert.NotNull(manager.GetServiceInfo("existing"));
+    }
+
+    private static string ServiceJson(string serviceId)
+    {
+        var obj = new JsonObject
+        {
+            ["serviceId"] = serviceId,
+            ["provider"] = "deepseek",
+            ["quality"] = 8,
+            ["cost"] = 2,
+            ["apiKey"] = "test-key"
+        };
+        return obj.ToJsonString();
     }
 }

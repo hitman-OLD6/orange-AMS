@@ -43,7 +43,7 @@ public class ToolCallFlowIntegrationTests
                 DateTime.MinValue);
             entry.RegisterToolCall(callRecord);
 
-            var handle = new ToolCallHandle(toolCallId, functionName, argumentsJson, entry, CancellationToken.None, TimeSpan.FromSeconds(60));
+            var handle = new ToolCallHandle(toolCallId, functionName, argumentsJson, entry, TimeSpan.FromSeconds(60));
             registry.RegisterToolCall(layerId, handle);
             handles.Add(handle);
         }

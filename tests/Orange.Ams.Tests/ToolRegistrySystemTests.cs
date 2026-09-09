@@ -25,7 +25,7 @@ public class ToolRegistrySystemTests
     public void RoleModule基线贡献_白名单内工具可见白名单外不可见()
     {
         var registry = new ToolRegistryModule();
-        registry.Register(CreateTestTool("GetCurrentTime", "basis")); // 在 GeneralBusinessRole 白名单
+        registry.Register(CreateTestTool("GetCurrentTime", "workspace")); // 在 GeneralBusinessRole 白名单
         registry.Register(CreateTestTool("a"));              // 不在白名单
         registry.Register(CreateTestTool("b"));              // 不在白名单
 
@@ -35,7 +35,7 @@ public class ToolRegistrySystemTests
 
         // 白名单叠加模型：基线默认全不可见，仅 RoleModule 贡献的白名单内工具可见
         Assert.Single(visible);
-        Assert.Equal("basis_GetCurrentTime", visible[0].Name);
+        Assert.Equal("workspace_GetCurrentTime", visible[0].Name);
     }
 
     [Fact]
@@ -94,7 +94,7 @@ public class ToolRegistrySystemTests
     public void GetVisibleTools_不注入layer参数()
     {
         var registry = new ToolRegistryModule();
-        registry.Register(CreateTestTool("GetCurrentTime", "basis")); // 在 GeneralBusinessRole 白名单
+        registry.Register(CreateTestTool("GetCurrentTime", "workspace")); // 在 GeneralBusinessRole 白名单
 
         var agent = TestAgentFactory.CreateWithToolRegistry(registry);
         var system = agent.ToolRegistry!.RegistrySystem!;

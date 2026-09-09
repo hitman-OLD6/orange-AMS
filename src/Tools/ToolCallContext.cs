@@ -15,7 +15,7 @@ public sealed class ToolCallContext
     /// <summary>
     /// 所属 layer 标识（ADR 0027，可空——自动分配 layer 时为 null）。
     /// 从 ToolCallHandle.Layer 注入。委托工具据此把 layerId 写入 DelegationBackendModule.LayerId，
-    /// 建立委托 layer ↔ DelegationBackendModule 关联，供读档恢复编排投递父侧 LayerCompleteSignal。
+    /// 建立委托 layer ↔ DelegationBackendModule 关联，供读档恢复编排使用。
     /// </summary>
     public string? LayerId { get; }
 

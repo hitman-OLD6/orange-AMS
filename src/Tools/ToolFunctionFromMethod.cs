@@ -30,7 +30,7 @@ public sealed class ToolFunctionFromMethod : ToolFunction
             timeout: ResolveTimeout(method),
             restoreStrategy: ResolveRestoreStrategy(method),
             useDelegationTimeout: ResolveUseDelegationTimeout(method),
-            truncateArgumentsInHistory: ResolveTruncateArgumentsInHistory(method))
+            historyRetentionCount: ResolveHistoryRetentionCount(method))
     {
     }
 
@@ -45,8 +45,8 @@ public sealed class ToolFunctionFromMethod : ToolFunction
         TimeSpan? timeout,
         RestoreStrategy restoreStrategy,
         bool useDelegationTimeout,
-        int truncateArgumentsInHistory)
-        : base(package, toolId, description, parameters, method.ReturnType, timeout, restoreStrategy, useDelegationTimeout, truncateArgumentsInHistory)
+        int historyRetentionCount)
+        : base(package, toolId, description, parameters, method.ReturnType, timeout, restoreStrategy, useDelegationTimeout, historyRetentionCount)
     {
         _method = method;
         _target = target;
@@ -55,7 +55,7 @@ public sealed class ToolFunctionFromMethod : ToolFunction
 
     public override ToolFunction WithParameters(ToolParameter[] parameters)
     {
-        return new ToolFunctionFromMethod(_method, _target, Package, ToolId, Description, parameters, Timeout, RestoreStrategy, UseDelegationTimeout, TruncateArgumentsInHistory);
+        return new ToolFunctionFromMethod(_method, _target, Package, ToolId, Description, parameters, Timeout, RestoreStrategy, UseDelegationTimeout, HistoryRetentionCount);
     }
 
     /// <summary>
@@ -166,11 +166,11 @@ public sealed class ToolFunctionFromMethod : ToolFunction
         return attr?.UseDelegationTimeout ?? false;
     }
 
-    /// <summary>解析历史参数截断长度：从特性 TruncateArgumentsInHistory 属性提取（默认 0）。</summary>
-    private static int ResolveTruncateArgumentsInHistory(MethodInfo method)
+    /// <summary>解析历史调用记录保留个数：从特性 HistoryRetentionCount 属性提取（默认 0=不限制）。</summary>
+    private static int ResolveHistoryRetentionCount(MethodInfo method)
     {
         var attr = method.GetCustomAttribute<ToolFunctionAttribute>();
-        return attr?.TruncateArgumentsInHistory ?? 0;
+        return attr?.HistoryRetentionCount ?? 0;
     }
 
     /// <summary>从方法参数提取 ToolParameter 列表。</summary>

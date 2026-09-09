@@ -25,7 +25,8 @@ public static class ToolBindingService
     public static bool ProjectModeEnabled { get; set; }
 
     /// <summary>
-    /// 机制必需工具名集合（惰性扫描 DelegationTools + InternalDelegationTriggerTools + ReflectionTools，part6 RebindTools 判定用）。
+    /// 机制必需工具名集合（惰性扫描 DelegationTools + InternalDelegationTriggerTools + ReflectionTools + SkillReflectionTools，part6 RebindTools 判定用）。
+    /// 注意：SkillReflectionTools（skill_CreateSkill 等）为机制必需、由引擎无条件注册，若此处不纳入，Rebind 时会因 Clear + 不重注册而丢失。
     /// </summary>
     private static readonly Lazy<HashSet<string>> s_essentialNames = new(() =>
     {
@@ -34,6 +35,7 @@ public static class ToolBindingService
         scanner.ScanType(typeof(DelegationTools));
         scanner.ScanType(typeof(InternalDelegationTriggerTools));
         scanner.ScanType(typeof(ReflectionTools));
+        scanner.ScanType(typeof(SkillReflectionTools));
         return names;
     });
 

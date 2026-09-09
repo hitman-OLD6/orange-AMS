@@ -39,7 +39,7 @@ public static class WebResearchDelegation
             ### 第4步：下载与落盘
             - 需要保留的网页正文、数据集等用 DownloadFile 下载到 outputs/ 目录
             - 重要但冗长的信息写入 outputs/ 文件，汇报中引用路径
-            - 下载后用 OpenFileWindow 验证内容完整性
+            - 下载后阅读文件验证内容完整性
 
             ### 第5步：分析
             - 综合多来源信息，形成分析结论

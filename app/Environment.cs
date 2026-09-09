@@ -65,12 +65,53 @@ public static class Environment
         return AppContext.BaseDirectory;
     }
 
-    /// <summary>归一化 workspace 路径为绝对路径。空值返回当前目录。</summary>
+    /// <summary>
+    /// 归一化 workspace 路径为绝对路径。空值返回 exe 所在目录（AppContext.BaseDirectory），
+    /// 与 LocateAmsRoot 回退基一致（路径边界裁定 2026-08-09：不回退进程当前目录 CWD）。
+    /// </summary>
     public static string ResolveWorkspaceRoot(string? configValue)
     {
         if (string.IsNullOrWhiteSpace(configValue))
-            return Path.GetFullPath(Directory.GetCurrentDirectory());
+            return Path.GetFullPath(AppContext.BaseDirectory);
         return Path.GetFullPath(configValue);
+    }
+
+    /// <summary>
+    /// 解析项目级数据路径并校验位于工作区内（路径边界裁定 2026-08-09 QI12-a）。
+    /// 项目级数据（archiveStorePath / assetRegistryPath）默认落在 workspaceRoot 下；
+    /// 若配置值解析后越出工作区 → 警告并回退到工作区内默认值，防止项目级数据写到工作区外。
+    /// </summary>
+    /// <param name="configValue">配置原值（archiveStorePath 绝对或相对；assetRegistryPath 相对或绝对，空则用默认）。</param>
+    /// <param name="workspaceRoot">已解析的工作区根目录。</param>
+    /// <param name="configKey">配置键名（仅用于警告文案）。</param>
+    /// <param name="isPathRootedTolerant">允许配置值为独立绝对路径（assetRegistryPath 场景，仅警告不强制回退）。</param>
+    public static string ResolveProjectDataPath(
+        string configValue, string workspaceRoot, string configKey, bool isPathRootedTolerant = false)
+    {
+        if (string.IsNullOrWhiteSpace(configValue))
+            return workspaceRoot;
+
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workspaceRoot));
+        var resolved = Path.GetFullPath(configValue);
+
+        // 解析结果是否在工作区内
+        var inside = resolved.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+            .StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(
+                resolved.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar), root,
+                StringComparison.OrdinalIgnoreCase);
+
+        if (!inside)
+        {
+            Console.Error.WriteLine(
+                $"[OrangeApp] 警告: {configKey} 配置值 '{configValue}' 解析到工作区外 '{resolved}'，" +
+                (isPathRootedTolerant
+                    ? "资产注册表允许独立路径，继续使用该值。"
+                    : $"已回退到工作区根目录 '{root}'。"));
+            return isPathRootedTolerant ? resolved : workspaceRoot;
+        }
+
+        return resolved;
     }
 
     /// <summary>

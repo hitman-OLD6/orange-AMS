@@ -52,11 +52,11 @@ public abstract class ToolFunction
     public RestoreStrategy RestoreStrategy { get; }
 
     /// <summary>
-    /// 历史参数截断长度（0 = 不截断）。
-    /// 大于 0 时，上下文构建中该工具的 ToolCallRecord 参数被递归截断（头尾各 L 字符），
-    /// 原始参数保留在记录中供读档恢复。
+    /// 历史调用记录保留个数（0 = 不限制）。
+    /// 大于 0 时，上下文构建中该工具在对话历史里的调用记录按滚动窗口保留最近 N 次，
+    /// 超出部分的最旧调用（call + result 成对）在上下文视图中被屏蔽，原始记录保留供读档恢复。
     /// </summary>
-    public int TruncateArgumentsInHistory { get; }
+    public int HistoryRetentionCount { get; }
 
     protected ToolFunction(
         string package,
@@ -67,7 +67,7 @@ public abstract class ToolFunction
         TimeSpan? timeout = null,
         RestoreStrategy restoreStrategy = RestoreStrategy.Normal,
         bool useDelegationTimeout = false,
-        int truncateArgumentsInHistory = 0)
+        int historyRetentionCount = 0)
     {
         if (string.IsNullOrWhiteSpace(package))
             throw new ArgumentException("包名不能为空", nameof(package));
@@ -85,7 +85,7 @@ public abstract class ToolFunction
         Timeout = timeout;
         RestoreStrategy = restoreStrategy;
         UseDelegationTimeout = useDelegationTimeout;
-        TruncateArgumentsInHistory = truncateArgumentsInHistory;
+        HistoryRetentionCount = historyRetentionCount;
 
         // 为每个参数推导 schema
         foreach (var param in parameters)
@@ -112,8 +112,8 @@ public abstract class ToolFunction
     /// 读档恢复 pending 工具调用（ADR 0027 虚方法，默认实现）。
     /// 用 ToolCallRecord 重建 ToolCallHandle（新建 TCS/CTS，OwnerEntry 指向已反序列化的 ParseResultEntry）
     /// -> 注册到 layer（LayerId 从阻塞执行表取）-> 走 ToolExecutionSystem.ExecuteLayer 正常路径重新执行 InvokeAsync。
-    /// 信号投递由 ToolExecutionSystem 按 LayerState.IsAsync 自动处理（阻塞 layer 完成投递 LayerCompleteSignal，异步不投递）。
-    /// 委托工具（RestoreStrategy=Delegation）不调此方法--由 ArchiveSystem.RestoreFlowStateAsync 分流到 RestoreDelegationAsync。
+    /// 工具执行经 ToolExecutionSystem.ExecuteLayer（fire-and-forget），完成唤醒由句柄等待步骤承担。
+    /// 委托工具（RestoreStrategy=Delegation）不调此方法--由 AgentHandle.Restore() 的旧存档回退路径跳过，委托恢复统一经后端模块处理。
     /// </summary>
     /// <param name="call">存档中的工具调用记录（含 ToolCallId/FunctionName/ArgumentsJson）。</param>
     /// <param name="ownerEntry">已反序列化的归属 ParseResultEntry（pending ToolResultRecord 已存在，执行后更新为 final）。</param>
@@ -137,21 +137,21 @@ public abstract class ToolFunction
             ? agent.Config!.DefaultDelegationTimeout
             : Timeout ?? agent.Config!.DefaultToolTimeout;
 
-        // 重建 ToolCallHandle（新建 TCS/CTS，Layer=layerId）
-        var handle = new ToolCallHandle(
+        // 经 AT 申请未初始化 ToolCallHandle（申请即注册，父句柄 = agent.MainHandle）
+        var (handle, _) = agent.AgentTask!.CreateToolHandle(
+            agent.MainHandle!,
             call.ToolCallId,
             call.FunctionName,
             call.ArgumentsJson,
             ownerEntry,
-            ct,
             timeout,
-            layer: layerId);
+            layerId,
+            ct);
 
         // 注册到 layer（递增 TotalCount）
         agent.ToolRegistry!.RegisterToolCall(layerId, handle);
 
         // 走 ToolExecutionSystem.ExecuteLayer 正常路径重新执行（fire-and-forget）
-        // 信号投递由 ToolExecutionSystem 按 IsAsync 自动处理
         agent.ToolRegistry.ExecutionSystem?.ExecuteLayer(layerId, agent);
 
         return Task.CompletedTask;

@@ -15,8 +15,16 @@ namespace Orange.Ams.Tests;
 /// ReplaceInSkill/WriteSkill 直写盘+窗口同步、CloseSkillEdit）、SkillModule 反思模式包装、
 /// ReflectorRole 白名单含 skill 工具。
 /// </summary>
+[Collection("ams-tests")]
 public class SkillReflectionTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public SkillReflectionTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     // ═══════════════ ReflectionWrapping 包装格式 ═══════════════
 
     [Fact]
@@ -57,13 +65,10 @@ public class SkillReflectionTests
             Assert.Contains($"description: 用于测试的skill", content);
             Assert.Contains("工作流程正文", content);
 
-            // 编辑窗口已注册（注入全文 + 编辑工具可见）
+            // 编辑窗口已注册（注入全文；ADR 0041：编辑工具静态化，不再经模块贡献可见性）
             var module = Assert.Single(agent.GetModules<SkillEditModule>());
             Assert.Equal(skillId, module!.SkillId);
             Assert.Contains("工作流程正文", module.Content);
-            Assert.Contains("ams_ReplaceInSkill", module.GetVisibleTools());
-            Assert.Contains("ams_WriteSkill", module.GetVisibleTools());
-            Assert.Contains("ams_CloseSkillEdit", module.GetVisibleTools());
         }
         finally
         {
@@ -439,20 +444,20 @@ public class SkillReflectionTests
         var definition = RoleDefinitionRegistry.Get("ReflectorRole");
         Assert.NotNull(definition);
 
-        Assert.Contains("ams_CreateSkill", definition!.AllowedToolNames);
-        Assert.Contains("ams_ReplaceInSkill", definition.AllowedToolNames);
-        Assert.Contains("ams_WriteSkill", definition.AllowedToolNames);
-        Assert.Contains("ams_CloseSkillEdit", definition.AllowedToolNames);
+        Assert.Contains("skill_CreateSkill", definition!.AllowedToolNames);
+        Assert.Contains("skill_ReplaceInSkill", definition.AllowedToolNames);
+        Assert.Contains("skill_WriteSkill", definition.AllowedToolNames);
+        Assert.Contains("skill_CloseSkillEdit", definition.AllowedToolNames);
     }
 
     // ═══════════════ 辅助 ═══════════════
 
-    private static string NewRoot()
-        => Path.Combine(Path.GetTempPath(), "ams_skill_test_" + Guid.NewGuid().ToString("N"));
+    private string NewRoot()
+        => _fixture.CreateTempDir("ams-skill");
 
     private static void DeleteRoot(string root)
     {
-        try { Directory.Delete(root, true); } catch { }
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
     }
 
     /// <summary>开启反思模式（agent 级特例覆盖 reflectionMode=true + Remerge）。</summary>

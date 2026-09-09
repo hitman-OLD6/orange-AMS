@@ -4,10 +4,11 @@ namespace Orange.Ams.UI.Signals;
 //  Agent 三状态与归档原因（R2/R3）
 // ═══════════════════════════════════════════════════════════
 
-/// <summary>Agent 展示态（从内核 FlowState + IsArchived 映射）：活跃/空闲/归档。不再由桥接层推断。</summary>
+/// <summary>Agent 展示态（从内核步骤机映射）：活跃（呼吸）/ 等待句柄（常亮）/ 空闲（熄灭）/ 归档。不再由桥接层推断。</summary>
 public enum AgentNodeState
 {
     Active,
+    WaitingHandles,
     Idle,
     Archived,
 }
@@ -68,7 +69,14 @@ public sealed record ReplyEntryDto(ReplyContentDto Reply, DateTime Timestamp, st
 public sealed record EditableModuleDto(
     string ModuleTypeId,
     string DisplayName,
-    string TypeName);
+    string TypeName,
+    bool CanEdit = true);
+
+/// <summary>可删除模块 DTO。供监视器展示可删除模块列表 + 点击确认删除。CanDelete=false 时按钮置灰（如运行中的委托后端）。</summary>
+public sealed record DeletableModuleDto(
+    string ModuleTypeId,
+    string DisplayName,
+    bool CanDelete);
 
 /// <summary>委托信息 DTO（agent 作为子 agent 被委托的信息）。</summary>
 public sealed record DelegationInfoDto(
@@ -98,6 +106,7 @@ public sealed record AgentInfoDto(
     string? ReportTypeId,
     string? DelegationTypeId,
     IReadOnlyList<EditableModuleDto> EditableModules,
+    IReadOnlyList<DeletableModuleDto> DeletableModules,
     AgentNodeState State = AgentNodeState.Idle);
 
 // ═══════════════════════════════════════════════════════════
@@ -117,4 +126,13 @@ public sealed record AgentTreeNodeDto(
     AgentNodeState State = AgentNodeState.Idle,
     ArchiveReasonKind? ArchiveReason = null,
     bool HasActiveInternalDelegation = false,
-    bool IsTempAgent = false);
+    bool IsTempAgent = false,
+    bool CanStop = false,
+    bool IsPaused = false);
+
+// ═══════════════════════════════════════════════════════════
+//  上下文窗口统计
+// ═══════════════════════════════════════════════════════════
+
+/// <summary>上下文窗口占用量统计 DTO（估算 token 量 + 消息数 + 工具数）。</summary>
+public sealed record ContextStatsDto(int EstimatedTokens, int MessageCount, int ToolCount);

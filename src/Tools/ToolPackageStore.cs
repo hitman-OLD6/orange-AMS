@@ -34,8 +34,8 @@ public static class ToolPackageStore
         s_workspaceRoot = Path.GetFullPath(workspaceRoot);
     }
 
-    /// <summary>当前 workspace 根（未配置时回退当前目录）。</summary>
-    public static string WorkspaceRoot => s_workspaceRoot ?? Path.GetFullPath(Directory.GetCurrentDirectory());
+    /// <summary>当前 workspace 根（未配置时回退 exe 目录，与 Environment.ResolveWorkspaceRoot 回退基一致，路径边界裁定 2026-08-09）。</summary>
+    public static string WorkspaceRoot => s_workspaceRoot ?? Path.GetFullPath(AppContext.BaseDirectory);
 
     /// <summary>包根目录（{workspace}/.ams/packages）。</summary>
     public static string PackagesRoot => Path.Combine(WorkspaceRoot, ".ams", PackagesDirName);

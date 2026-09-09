@@ -14,7 +14,7 @@ public static class CodeAnalysisDelegation
         Name = "代码分析委托",
         Description = "只读代码分析任务。搜索代码、阅读文件、分析结构，产出分析报告。不修改任何文件。适合于深度代码分析，问题定位。",
         DelegationCategory = DelegationCategory.Delivery,
-        BackendConfigJson = JsonSerializer.SerializeToNode(new SubAgentBackendConfig { BoundRoleId = "CodeAnalyzerRole" }, DefinitionsJsonOptions.Options)?.AsObject(),
+        BackendConfigJson = JsonSerializer.SerializeToNode(new SubAgentBackendConfig { BoundRoleId = "CodeAnalyzerRole", TimeoutSeconds = 2400 }, DefinitionsJsonOptions.Options)?.AsObject(),
         ReportDefinitionIds = new List<string> { "CodeAnalysisResult" },
         FormType = typeof(CodeAnalysisForm),
         WorkflowPrompt = """
@@ -35,8 +35,8 @@ public static class CodeAnalysisDelegation
             逐文件执行：
             1. 打开窗口大方阅读（一次读取完整函数/类，约 300 行）
             2. 单次判断：窗口内容有≥40%可能性有用？
-               - 是或不确定 -> 保留窗口，继续（用 AdjustFileWindow 滚动）
-               - 明显无用 -> CloseFileWindow 释放上下文空间
+               - 是或不确定 -> 保留已读内容，继续
+               - 明显无用 -> 停止阅读该部分，释放注意力
             3. 评估是否扩大阅读范围--扩大必须过预期-验证循环：
                - 扩大前：声明扩大目标（找什么）和预期收获（预期找到什么）
                - 扩大后：验证是否命中预期信息
@@ -66,7 +66,7 @@ public static class CodeAnalysisDelegation
 
             ### 效率规则
             - 同一搜索条件不要重复执行（之前的搜索结果已在上下文中）
-            - 不要重复打开已打开的文件（用 AdjustFileWindow 滚动）
+            - 不要重复阅读已读过的内容（分次分段阅读）
             - 批量规划搜索：先列出需要搜索的全部符号，再逐个执行
             - 每次打开大方阅读以理解完整函数/类
 

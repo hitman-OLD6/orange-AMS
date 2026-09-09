@@ -1,3 +1,5 @@
+using Orange.Ams.Handles;
+
 namespace Orange.Ams;
 
 /// <summary>
@@ -24,7 +26,7 @@ public sealed class DelegationBackendFactory
     /// <param name="toolCallId">发起委托的工具调用 ID（SubmitDelegation/LoadAgentArchive），用于汇报定位注入。可选。</param>
     /// <param name="skillIds">要预装到子 Agent 的 Skill ID 列表（可选，仅 SubAgent 类后端生效）。</param>
     /// <returns>(委托句柄, 后端模块)。</returns>
-    public static (DelegationHandle Handle, DelegationBackendModule Backend) CreateBackend(
+    public static (AgentHandle Handle, DelegationBackendModule Backend) CreateBackend(
         Agent agent,
         DelegationDefinition def,
         string delegationJson,
@@ -61,28 +63,19 @@ public sealed class DelegationBackendFactory
         // 设置 toolCallId（汇报定位注入用）
         backendModule.ToolCallId = toolCallId;
 
-        // 设置 SkillIds（预装 Skill 到子 Agent，仅 SubAgent 类后端生效；MCP 增强后端走自身 PreloadedSkillIds 通道）
-        if (skillIds is { Length: > 0 } && backendModule is SubAgentBackendModule subBackend)
-        {
-            subBackend.SkillIds = skillIds;
-        }
-
         // 4. 注册后端模块到 Agent
         agent.RegisterBackendModule(backendModule);
 
-        // 4b. 注册为上下文贡献者 + 工具可见性贡献者（合并原 ReportModule 职责）
+        // 4b. 注册为上下文贡献者
         agent.ContextManager!.RegisterContributor(backendModule);
-        agent.ToolRegistry!.RegisterVisibilityContributor(backendModule);
 
         // 5. 获取后端 System
         var backendSystem = backendModule.BackendSystem
             ?? throw new InvalidOperationException($"后端模块 '{backendModule.GetType().Name}' 未创建 BackendSystem");
 
-        // 6. 创建句柄（带 Abort/Archive 回调）
-        var handle = new DelegationHandle(
-            delegationId,
-            onAbort: () => backendSystem.Abort(),
-            onArchive: () => backendSystem.Archive());
+        // 6. 创建句柄（申请即注册：父句柄 = 发起 agent 主句柄，经 AT 挂进句柄树字典）。
+        //    模块类后端（InternalDelegation）句柄不持服务引用（服务类后端的 IDelegationService 不适用），传 null。
+        var handle = agent.AgentTask!.CreateAgentHandle(agent.MainHandle!, delegationId, null);
 
         // 7. 建立双向引用
         backendModule.SetHandle(handle);

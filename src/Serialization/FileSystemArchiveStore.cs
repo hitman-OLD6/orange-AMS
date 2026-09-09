@@ -257,8 +257,51 @@ public sealed class FileSystemArchiveStore : IArchiveStore
     }
 
     // ═══════════════════════════════════════════
+    //  at-snapshot.json 管理（阶段 4 G4）
+    // ═══════════════════════════════════════════
+
+    /// <inheritdoc />
+    public void SaveSnapshot(Guid mainAgentId, JsonObject snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var dir = Path.Combine(BaseDirectory, mainAgentId.ToString());
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "at-snapshot.json");
+        File.WriteAllText(path, snapshot.ToJsonString());
+    }
+
+    /// <inheritdoc />
+    public JsonObject? LoadSnapshot(Guid mainAgentId)
+    {
+        var path = Path.Combine(BaseDirectory, mainAgentId.ToString(), "at-snapshot.json");
+        if (!File.Exists(path))
+            return null;
+        var json = File.ReadAllText(path);
+        return JsonNode.Parse(json)?.AsObject();
+    }
+
+    // ═══════════════════════════════════════════
     //  删除 + 重建索引
     // ═══════════════════════════════════════════
+
+    /// <inheritdoc />
+    public bool DeleteSubAgentArchives(Guid mainAgentId, Guid subAgentId)
+    {
+        var dir = Path.Combine(BaseDirectory, mainAgentId.ToString(), "children", subAgentId.ToString());
+        if (!Directory.Exists(dir))
+            return true; // 已不存在视为成功（幂等）
+
+        try
+        {
+            // 递归删除：含全部版本 + 递归后代子目录（children/{sub}/children/{subSub}/...）
+            Directory.Delete(dir, recursive: true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <inheritdoc />
     public bool DeleteMainAgentArchive(Guid mainAgentId)
@@ -274,9 +317,9 @@ public sealed class FileSystemArchiveStore : IArchiveStore
         }
         catch
         {
-            // 检查是否损坏（目录中无 .json = 已损坏）
+            // 检查是否损坏（目录中无 .json = 已损坏；排除 meta.json/at-snapshot.json 元数据文件）
             var jsonFiles = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly)
-                .Where(f => Path.GetFileName(f) != "meta.json")
+                .Where(f => Path.GetFileName(f) is not ("meta.json" or "at-snapshot.json"))
                 .ToArray();
             return jsonFiles.Length == 0;
         }
@@ -295,9 +338,9 @@ public sealed class FileSystemArchiveStore : IArchiveStore
             if (!Guid.TryParse(dirName, out var mainAgentId))
                 continue;
 
-            // 损坏检测：目录中无 .json 存档文件（排除 meta.json）
+            // 损坏检测：目录中无 .json 存档文件（排除 meta.json/at-snapshot.json 元数据文件）
             var jsonFiles = Directory.GetFiles(agentDir, "*.json", SearchOption.TopDirectoryOnly)
-                .Where(f => Path.GetFileName(f) != "meta.json")
+                .Where(f => Path.GetFileName(f) is not ("meta.json" or "at-snapshot.json"))
                 .ToArray();
             if (jsonFiles.Length == 0)
                 continue; // 损坏归档，跳过
@@ -337,9 +380,11 @@ public sealed class FileSystemArchiveStore : IArchiveStore
             if (root is null)
                 return null;
 
-            // 从 modules 数组找 RoleModule 提取 roleId + 检查 DelegationModule 判定主/子 agent
+            // 从 modules 数组找 RoleModule 提取 roleId + AtTitleModule 提取 title。
+            // 2026-08-24 主 agent 间委托：RebuildIndex 只扫描 .ams/archives 顶层目录（子 agent 在 children/ 子目录下），
+            // 顶层目录必为主 agent 归档，故不再用 DelegationModule 槽 parentAgentId 反推主/子（主 agent 接受委托后槽 parentAgentId 非空，反推会误删）。
             string roleId = "Unknown";
-            bool isMainAgent = true;
+            string title = "";
             var modulesArray = root.GetArray("modules");
             if (modulesArray is not null)
             {
@@ -353,22 +398,13 @@ public sealed class FileSystemArchiveStore : IArchiveStore
                         var data = moduleObj.GetObject("data");
                         roleId = data?.GetNullableString("roleId") ?? "Unknown";
                     }
-                    else if (typeName == "DelegationModule")
+                    else if (typeName == "AtTitleModule")
                     {
-                        // 有 DelegationModule 且 parentAgentId 非空 = 子 agent，不是主 agent
                         var data = moduleObj.GetObject("data");
-                        var parentAgentIdStr = data?.GetNullableString("parentAgentId");
-                        if (!string.IsNullOrEmpty(parentAgentIdStr) && Guid.TryParse(parentAgentIdStr, out var parentAgentId) && parentAgentId != Guid.Empty)
-                        {
-                            isMainAgent = false;
-                        }
+                        title = data?.GetNullableString("title") ?? "";
                     }
                 }
             }
-
-            // 非主 agent 不纳入 index
-            if (!isMainAgent)
-                return null;
 
             // 从存档读取 timestamp
             var timestampStr = root.GetNullableString("timestamp");
@@ -402,6 +438,7 @@ public sealed class FileSystemArchiveStore : IArchiveStore
             {
                 AgentId = mainAgentId,
                 DisplayName = displayName,
+                Title = title,
                 AgentType = roleId,
                 CreatedAt = timestamp,
                 LastArchivedAt = timestamp,
@@ -415,4 +452,5 @@ public sealed class FileSystemArchiveStore : IArchiveStore
             return null;
         }
     }
+
 }

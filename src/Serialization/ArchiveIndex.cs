@@ -24,6 +24,9 @@ public sealed class MainAgentEntry
     /// <summary>显示名（格式 <c>{role} ({agentIdShort})</c>）。</summary>
     public string DisplayName { get; set; } = string.Empty;
 
+    /// <summary>AT 标题（主 agent 经 SetAtTitle 工具设置，可空；空回退 DisplayName）。</summary>
+    public string Title { get; set; } = string.Empty;
+
     /// <summary>Agent 类型标识（RoleModule.RoleId）。</summary>
     public string AgentType { get; set; } = string.Empty;
 

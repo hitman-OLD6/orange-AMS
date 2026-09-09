@@ -1,6 +1,7 @@
 using Orange.Ams.Bridges;
 using Orange.Ams.Context;
 using Orange.Ams.Context.Records;
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Systems;
 
@@ -12,6 +13,16 @@ namespace Orange.Ams;
 /// </summary>
 public sealed class Agent
 {
+    /// <summary>
+    /// 核心/框架模块注册顺序契约（P4 显式化，消除隐式顺序依赖）。
+    /// 完整顺序：Config → Role → Instruction → ContextManager → Conversation → AiService → ToolRegistry → DelegationHandler → Archive → AgentFlow。
+    /// - HandleManager 已删除（句柄管理迁移到 [AgentTask]，I7）。
+    /// - AgentFlow 最后（其 CreateSystems 强类型引用其余模块的 System，必须最后注册）。
+    /// 顺序破坏时 AgentFlowModule.CreateSystems 的 fail-fast 错误信息引用此常量。
+    /// </summary>
+    internal const string RegistrationOrderContract =
+        "核心/框架模块注册顺序契约：Config → Role → Instruction → ContextManager → Conversation → AiService → ToolRegistry → DelegationHandler → Archive → AgentFlow。AgentFlow 最后（依赖其余模块 System 已创建）。";
+
     private readonly List<IModule> _modules = new();
     private readonly Dictionary<Type, List<IModule>> _modulesByType = new();
     private bool _isDestroyed;
@@ -54,6 +65,12 @@ public sealed class Agent
     /// <summary>委托处理模块（框架，D13：必填）。Destroy 后置 null。</summary>
     public DelegationHandlerModule? DelegationHandler { get; private set; }
 
+    /// <summary>句柄中心（agent 任务，I1）——主 agent 由 app 层创建注入；子 agent 继承父 AT 引用。Destroy 后置 null。</summary>
+    public AgentTask? AgentTask { get; internal set; }
+
+    /// <summary>本 agent 的主句柄（I10）——运行入口 RunAsync(handle) 注入；根句柄由 AT 持有、子句柄由后端创建时指向它。</summary>
+    public AgentHandle? MainHandle { get; internal set; }
+
     /// <summary>归档模块（框架，ADR 0025：必填）。Destroy 后置 null。</summary>
     public ArchiveModule? Archive { get; private set; }
 
@@ -91,8 +108,7 @@ public sealed class Agent
         Archive = options.Archive;
         AgentFlow = options.AgentFlow;
 
-        // 注册顺序：Config → Role → Instruction → ContextManager → Conversation → AiService → ToolRegistry → DelegationHandler → Archive → AgentFlow
-        // AgentFlow 最后，确保其 CreateSystems 时其他模块的 System 都已创建
+        // 注册顺序契约（P4 显式化）：见 RegistrationOrderContract 常量。顺序破坏时 AgentFlowModule.CreateSystems 抛错提示。
         RegisterCoreFrameworkModule(Config!);
         RegisterCoreFrameworkModule(Role!);
         RegisterCoreFrameworkModule(Instruction!);
@@ -109,11 +125,16 @@ public sealed class Agent
         ContextManager!.RegisterContributor(Instruction!);
         ContextManager!.RegisterContributor(Conversation!);
 
-        // 自动注册工具可见性贡献者（白名单叠加模型）：Role 贡献 AllowedToolNames 基线白名单。
-        // 其余贡献者（FileWindowModule/DelegationBackendModule）运行时按需注册。
-        // 空集贡献 = 不贡献（弃权），非空集 = 叠加到并集。
+        // 委托门户（R10）：也是上下文贡献者（服务类委托汇报 + 子句柄元数据一览，
+        // [ContextContributor(130)] 参与排序）。句柄中心重构丢失此注册导致门户 Build 永不被调用
+        // （父 agent 读档后无句柄元数据定位子 agent、无服务类委托汇报，2026-08-16 二次回炉修复）。
+        // 无 AT/主句柄时门户 Build 空数据自然空转（GetActiveDelegationHandles/GetChildren 均判空跳过），无害。
+        ContextManager!.RegisterContributor(DelegationHandler!);
+
+        // 自动注册工具可见性贡献者（ADR 0041 收紧动态许可）：仅 Role 白名单（三白名单并集）作基线。
+        // 其余门控贡献者（FileWindow/FileHistory/委托/阶段/grill 等）已静态化——工具拆入包，Role 声明获得。
+        // 动态贡献者仅剩：MCP（McpLoader 注册）、动态包（DynamicToolModule）、工具没收（ReportExtractionModule）。
         ToolRegistry!.RegisterVisibilityContributor(Role!);
-        ToolRegistry!.RegisterVisibilityContributor(Conversation!);
 
         // S10：自动注册常驻普通模块（压缩机制基础设施）
         if (!_isLoading)
@@ -127,14 +148,13 @@ public sealed class Agent
             ContextManager!.RegisterContributor(hardInfo);
             ContextManager!.RegisterContributor(recordPostProcess);
 
-            // 通配屏蔽：CompressionRole 的 record 仅 CompressionRole 自己可见，其他 Role 的 record 均保留。
+            // 通配屏蔽：ContextManagerRole 的 record 仅 ContextManagerRole 自己可见，其他 Role 的 record 均保留。
             // 默认屏蔽逻辑已内置于 RecordPostProcessModule._defaultHandler。
             // 按需注册的 role handler（如压缩包装）经 RegisterRoleHandler 注册。
 
             // 文件历史模块（文件编辑撤销机制，默认启用）
             var fileHistory = new Modules.FileHistoryModule();
             fileHistory.Register(this);
-            ToolRegistry!.RegisterVisibilityContributor(fileHistory);
         }
 
         // ADR 0029：ConfigSystem 首次合并延迟到 Agent 构造末尾（所有模块注册后）。
@@ -146,18 +166,28 @@ public sealed class Agent
 
         // 项目模式（框架级全局开关）：统一向所有 agent（主/子/读档重建）注册工作区模块。
         // 工作区模块自身不读取 projectMode——开关由此处注册时机控制。
-        // 读档模式下 ConfigModule.ReadArchive 已恢复配置，ProjectMode 同样可读。
-        if (Config?.ProjectMode == true)
-        {
-            var workspace = new Modules.WorkspaceModule();
-            workspace.Register(this);
-            ContextManager!.RegisterContributor(workspace);
-        }
+        RegisterWorkspaceModuleIfEnabled();
 
         // 注册到全局表（所有字段/模块初始化完成后，保证树构建时 Role 等已就绪）
         // 孤儿 agent（查看看档，skipRegistry=true）跳过注册，由归档查看器管理生命周期。
         if (!skipRegistry)
             AgentRegistry.Register(this);
+    }
+
+    /// <summary>
+    /// 项目模式（框架级全局开关）：统一向所有 agent（主/子/读档重建）注册工作区模块。
+    /// 工作区模块自身不读取 projectMode——开关由此处注册时机控制（Config?.ProjectMode）。
+    /// 新建路径由 Agent 构造调用；读档路径由 <see cref="Systems.ArchiveSystem.BuildAgentFromArchive"/>
+    /// 在 DeserializeModules（ConfigModule.ReadArchive 恢复存档配置快照）之后调用——读档时配置恢复
+    /// 晚于 Agent 构造，若仍在构造内判定会因 _configs 为空而漏注册（工作区模块读档注册修复）。
+    /// </summary>
+    internal void RegisterWorkspaceModuleIfEnabled()
+    {
+        if (Config?.ProjectMode != true) return;
+        if (GetModules<Modules.WorkspaceModule>().Count > 0) return; // 已注册（防御性去重）
+        var workspace = new Modules.WorkspaceModule();
+        workspace.Register(this);
+        ContextManager!.RegisterContributor(workspace);
     }
 
     /// <summary>
@@ -171,15 +201,20 @@ public sealed class Agent
 
         _isDestroyed = true;
 
-        // 递归销毁活跃子 agent（通过 DelegationBackendModule 查找）
+        // 递归销毁活跃子 agent（经 AT 句柄树——本 agent 主句柄下的子 agent 句柄，委托后端服务化后不再经模块查找）
         // 两种场景：显式删除 agent / 归档后销毁——均应递归清理子 agent
 
-        foreach (var backendModule in GetModules<SubAgentBackendModule>())
+        if (MainHandle is not null && AgentTask is not null)
         {
-            var childAgent = AgentRegistry.Get(backendModule.ChildAgentId);
-            if (childAgent is not null && !childAgent.IsDestroyed)
+            foreach (var handle in AgentTask.Handles.GetChildren<AgentHandle>(MainHandle))
             {
-                childAgent.Destroy();
+                if (handle.TargetAgentId is not Guid childId)
+                    continue;
+                var childAgent = AgentRegistry.Get(childId);
+                if (childAgent is not null && !childAgent.IsDestroyed)
+                {
+                    childAgent.Destroy();
+                }
             }
         }
 
@@ -202,6 +237,8 @@ public sealed class Agent
         AiService = null;
         ToolRegistry = null;
         DelegationHandler = null;
+        AgentTask = null;
+        MainHandle = null;
         Archive = null;
         AgentFlow = null;
 
@@ -254,6 +291,14 @@ public sealed class Agent
     {
         module.SetOwner(this);
         AddToContainer(module);
+
+        // 委托后端注册时注入汇报条目的可见性 handler（工厂创建/直接创建/读档三条路径单点触发）
+        if (module is DelegationBackendModule dbm)
+        {
+            var postProcess = GetModule<Modules.RecordPostProcessModule>();
+            if (postProcess is not null)
+                dbm.RegisterInjectionVisibilityHandler(postProcess);
+        }
 
         // 展示模式：跳过 CreateSystems，不附着后端 System（纯文本容器 + 上下文贡献者）
         if (module is DelegationBackendModule { IsDisplayMode: true })
@@ -326,17 +371,10 @@ public sealed class Agent
         return Array.Empty<T>();
     }
 
-    /// <summary>
-    /// 子 agent 型委托后端（按注册顺序 = 委托发起先后）。
-    /// 覆盖 SubAgentBackendModule / PhasedPlanningBackendModule 等含 ChildAgentId 的后端；
-    /// 内部委托后端（InternalDelegationBackendModule，无子 agent）不在其中。
-    /// 供跟随模式等外部逻辑按"委托发起先后"枚举活跃委托。
-    /// </summary>
-    public IReadOnlyList<GrillCapableBackendModule> GetSubAgentBackends()
-        => _modules.OfType<GrillCapableBackendModule>().ToList();
-
-    /// <summary>所有已注册模块（internal，供 ArchiveSystem 遍历序列化）。</summary>
-    internal IReadOnlyList<IModule> AllModules => _modules;
+    /// <summary>所有已注册模块（internal，供 ArchiveSystem 遍历序列化）。
+    /// 返回快照——模块集合可能被委托后端（Task.Run 上的 ExecuteAsync 注册 contextModule）并发修改，
+    /// 直接暴露引用会在遍历（如 ConfigSystem.MergeAll）时抛 Collection was modified（P6 任务 6.6 flaky 根因）。</summary>
+    internal IReadOnlyList<IModule> AllModules => _modules.ToList();
 
     /// <summary>
     /// 扫描所有已注册模块，返回实现了 <see cref="Orange.Ams.Editing.IExternallyEditable"/> 的模块列表。
@@ -345,10 +383,32 @@ public sealed class Agent
     public IReadOnlyList<Orange.Ams.Editing.IExternallyEditable> GetEditableModules()
     {
         var result = new List<Orange.Ams.Editing.IExternallyEditable>();
-        foreach (var module in _modules)
+        foreach (var module in _modules.ToList())
         {
             if (module is Orange.Ams.Editing.IExternallyEditable editable)
                 result.Add(editable);
+        }
+        return result.AsReadOnly();
+    }
+
+    /// <summary>
+    /// 扫描所有已注册模块，返回实现了 <see cref="Orange.Ams.Editing.IExternallyDeletable"/> 且类别允许的模块列表。
+    /// 类别约束（外部删除接口约定）：仅【普通模块】与【后端模块】可删除，
+    /// 核心/框架/桥接模块（agent 身份 / 基础设施 / 宿主交互）即使实现接口也被排除。
+    /// 供桥接层构建可删除模块 DTO + 删除门户。
+    /// </summary>
+    public IReadOnlyList<Orange.Ams.Editing.IExternallyDeletable> GetDeletableModules()
+    {
+        var result = new List<Orange.Ams.Editing.IExternallyDeletable>();
+        foreach (var module in _modules.ToList())
+        {
+            if (module is Orange.Ams.Editing.IExternallyDeletable deletable
+                && module is not CoreModuleBase
+                && module is not FrameworkModuleBase
+                && module is not BridgeModuleBase)
+            {
+                result.Add(deletable);
+            }
         }
         return result.AsReadOnly();
     }

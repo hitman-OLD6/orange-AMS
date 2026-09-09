@@ -138,10 +138,13 @@ _Avoid_: AgentLoopModule（旧名，已废弃）、循环模块（loop module，
 ~~Role 定义注册表。Role 条目模块注册到此模块内部。agent 直接引用以查询可用 Role。~~ 已废弃（委托 grill 2026-07-03）：Role 定义是框架级纯静态数据，由框架全局注册表维护，不属于 agent 级。从 `AgentOptions` 移除。
 
 **DelegationHandlerModule**：
-父 Agent 侧框架模块，委托后端管理容器 + 工厂入口。作为必填框架模块加入 `AgentOptions`，不再附执行 System（`DelegationHandlerSystem` 已拆解，执行逻辑下沉到后端专属 System）。持委托句柄集合 + 映射（`DelegationId→Handle`、`DelegationId→BackendModule`、`ChildAgentId→BackendModule`、`ChildArchiveId→BackendModule`）。`SubmitDelegation` 工具经 `context.Agent.DelegationHandler.CreateBackend` 发起委托并获取句柄。**嵌套委托**不经此模块管理（由发起后端自管）。无委托能力的 Agent 也持有该模块--委托能力是否启用由 Role 的 `AllowedDelegationTypes` 决定。详见 ADR 0032 及 [`CONTEXT-delegation.md`](CONTEXT-delegation.md)。
+父 Agent 侧框架模块，委托后端管理容器 + 工厂入口。作为必填框架模块加入 `AgentOptions`，不再附执行 System（执行逻辑下沉到后端专属 System）。持后端模块字典映射（`DelegationId→BackendModule`、`ChildAgentId→BackendModule`、`ChildArchiveId→BackendModule`）--委托句柄映射已移交[句柄管理器](../Handles/CONTEXT.md)（按 DelegationId 查句柄经管理器完成）。`SubmitDelegation` 工具经 `context.Agent.DelegationHandler.CreateBackend` 发起委托并获取句柄。**嵌套委托**不经此模块管理（由发起后端自管）。无委托能力的 Agent 也持有该模块--委托能力是否启用由 Role 的 `AllowedDelegationTypes` 决定。详见 ADR 0032 及 [`CONTEXT-delegation.md`](CONTEXT-delegation.md)。
 
 **归档模块（ArchiveModule）**：
-框架模块，agent 级归档/读档/唤醒入口。持 `ArchiveSystem`，承载存档/读档/递归归档/唤醒的业务逻辑。作为必填框架模块加入 `AgentOptions`。实现 `IArchiveSerializable`（继承自 `ModuleBase`）。**归档不包含销毁**--`ArchiveSystem.Archive()` 只存档 + 标记归档原因，销毁由调用方（委托后端 / 宿主程序）在归档后执行 `Agent.Destroy()`。读档时协调模块重建 + 运行时对象重建 + Agent 重建。唤醒时读档重建 + 注入新委托内容（replace/inject）。Agent 必填模块为 10 个（6 核心 + 4 框架：`AiServiceModule` + `ToolRegistryModule` + `DelegationHandlerModule` + `ArchiveModule`）。详见 [`CONTEXT-archive.md`](CONTEXT-archive.md)。
+框架模块，agent 级归档/读档/唤醒入口。持 `ArchiveSystem`，承载存档/读档/递归归档/唤醒的业务逻辑。作为必填框架模块加入 `AgentOptions`。实现 `IArchiveSerializable`（继承自 `ModuleBase`）。**归档不包含销毁**--`ArchiveSystem.Archive()` 只存档 + 标记归档原因，销毁由调用方（委托后端 / 宿主程序）在归档后执行 `Agent.Destroy()`。读档时协调模块重建 + 运行时对象重建 + Agent 重建。唤醒时读档重建 + 注入新委托内容（replace/inject）。Agent 必填模块为 11 个（6 核心 + 5 框架：`AiServiceModule` + `ToolRegistryModule` + `DelegationHandlerModule` + `ArchiveModule` + `HandleManagerModule`）。详见 [`CONTEXT-archive.md`](CONTEXT-archive.md) 与 [`Handles/CONTEXT.md`](Handles/CONTEXT.md)。
+
+**句柄管理器模块（HandleManagerModule）**：
+框架模块，agent 内全部句柄（tool + agent + 临时 agent）的统一注册地。作为必填框架模块加入 `AgentOptions`，Agent 持强类型属性 `HandleManager`。持有 [句柄管理器](../Handles/CONTEXT.md)（运行时句柄容器 + 归档元数据载体）。注册顺序：HandleManager 先于 ToolRegistry（`…→AiService → HandleManager → ToolRegistry →…`），CreateSystems 时向 ToolRegistryModule 注入管理器引用。详见 [`Handles/CONTEXT.md`](Handles/CONTEXT.md)。
 
 ## 框架级定义
 
@@ -150,7 +153,7 @@ _Avoid_: AgentLoopModule（旧名，已废弃）、循环模块（loop module，
 _Avoid_: Role 模板、Role 配置
 
 **所需模态接口（RequiredModalities）**：
-[角色定义](#role-定义roledefinition) 上的属性，声明该 Role 可能使用的 [模态接口](AiService/CONTEXT.md) 集合（如 `{ typeof(IVisionCapable) }`）。[AI 服务管理器](AiService/CONTEXT.md) 的服务选择据此过滤：有 [模态注册表](AiService/CONTEXT.md) 时按注册表中的模态类型过滤，无注册表时按 Role 声明过滤（确保缓存命中一致性）。不满足模态要求的服务直接排除，不参与 [服务评分 lambda](AiService/CONTEXT.md) 打分。空集合表示纯文本 Role。
+[角色定义](#role-定义roledefinition) 上的属性，声明该 Role 可能使用的 [模态接口](AiService/CONTEXT.md) 集合（如 `{ typeof(IVisionCapable) }`）。[AI 服务管理器](AiService/CONTEXT.md) 的服务选择据此过滤：有 [模态注册表](AiService/CONTEXT.md) 时按注册表中的模态类型过滤，无注册表时按 Role 声明过滤（确保缓存命中一致性）。不满足模态要求的服务直接排除，不参与 [关键词路由](AiService/CONTEXT.md) 候选。空集合表示纯文本 Role。
 
 **委托定义（DelegationDefinition）**：
 框架级纯静态数据，描述一个可委托的责任边界：TypeId + 名称 + 描述 + 委托分类（交付型/操作型）+ [委托表单](#委托表单)（`FormType`，POCO `Type`）或委托 JSON Schema 字符串（外部扩展用，二选一）+ 汇报定义引用列表（`ReportDefinitionIds[]`）+ 后端定义引用（`BackendDefinitionId`）+ 后端配置（`BackendConfig`，virtual 默认 null）+ 可选工作流程提示词（`WorkflowPrompt`）。每个内置委托类型是一个 sealed 子类（暴露 `FormType`）。Agent 通过委托发现工具间接感知委托类型。Role 选择由委托定义引用的后端定义决定（非直接在委托定义中指定）。委托 JSON 的解析能力归后端 System（按需 `JsonSerializer.Deserialize`），委托类型只提供 `FormType` 不负责解析。详见 ADR 0032 及 [`CONTEXT-delegation.md`](CONTEXT-delegation.md)。
@@ -217,6 +220,10 @@ _Avoid_: 反思角色（泛义）
 **Skill 组织形态（Skill Layout）**：
 skill 在 skills 目录（workspace 级 `.ams/skills/`、用户级 `~/.ams/skills/`、内置 `bundled/skills/`，高优先级覆盖低优先级）以两种形态存在：**文件夹 skill**（推荐，文件夹名 = skill 名，入口文档 `SKILL.md`，可附带多文件资源）与**平铺 skill**（兼容旧结构，`{skillId}.md` 直接放根目录）。`SkillScanner` 先扫根目录平铺 md（skillId = 文件名），再无限递归检测各目录 `SKILL.md`（skillId = 目录相对路径，统一 `/` 分隔符，可嵌套如 `a/b`）；平铺与文件夹撞名时两者用完整相对路径（平铺保持 `git-workflow`，文件夹改为 `git-workflow/SKILL`）。agent 看到的 name/description 来自 YAML front matter 字段。`.ams/skills` 对 agent **只读放开**（OpenFileWindow/ListDirectory/SearchContent 可访问 skill 文件夹内任意文件，写入仍拦截，仅 skill 工具专用放行）；`ListSkills`/`ReadSkill` 返回 `path` 字段供定位辅助资源。
 
+**Skill 窗口模块（Skill Module）**：
+skill 的窗口化注入载体（普通模块，IContextContributor，document section 优先度 190）。打开 skill（ReadSkill / 委托预装）时创建：持 SkillId + SkillName + 注入正文（[注入缓存](../Context/CONTEXT.md)，去 front matter 后正文）。Build 注入正文到 document 区（反思模式 XML 包装 + `======` 隔断，tag="skill-window"）。实现 [外部可编辑接口](../Editing/IExternallyEditable.cs)：暴露 skillName + 缓存正文 + [缓存失效](../Context/CONTEXT.md) 标记，用户可编辑缓存内容不改 skill 原文；改原文 = 修改 skill 源 + 标记缓存失效。静态模式并入缓存：读档后源（SkillRegistry）不存在时用已归档缓存内容注入，源重新出现后由用户手动标记失效刷新（无自动复活）。
+_Avoid_: skill 编辑窗口（SkillEditModule，面向反思者）
+
 **Skill 反思（Skill Reflection）**：
 反思模式下 skill 处理机制：任务执行时用过的 skill 经 `SkillModule` 归档恢复注入（带 skillId，反思模式 XML 包装 + `======` 隔断）；反思者按规则处理——**使用了 skill 则健全化优化（ReplaceInSkill/WriteSkill），未使用但需求明确且流程固定则 CreateSkill 新建**（三段结构：适用场景/工作流程步骤/注意事项，内容源自任务真实执行）。触发由委托者指令模块提示驱动（子 agent 新工作 + 固定流程 → 父 agent 自主判断发起反思，纯提示性无硬判定）。
 
@@ -228,6 +235,36 @@ skill 在 skills 目录（workspace 级 `.ams/skills/`、用户级 `~/.ams/skill
 
 **反思 agent（Reflection Agent）**：
 提示词优化闭环的运行载体。从任务归档经 `ReflectionAgentFactory.Create(archiveId, store, toolSourceAgent)` 生成：读档重建（`BuildAgentFromArchive` skipRestore=true + skipRegistry=false，保留任务对话上下文，委托后端展示模式）→ **强制新 Agent.Id**（读档前替换存档 agentId，与活跃主 agent 同归档 Id 不冲突，反思 agent 不参与委托恢复无副作用）→ 捕获原 Role 最新片段注入反思对象 → 切 ReflectorRole → agent 级覆盖开启反思模式。**注册 AgentRegistry**：经 FlowMonitorSystem"未分配活跃 agent 作为根节点"逻辑自动显示在 agent 树（根节点，可选中查看对话）。**不归档**——仅从归档生成快照运行，反思者调 `FinishReflection` 或 UI 中断后由宿主直接销毁。中断路由：桥接 `Interrupt` 识别 `ReflectSubjectModule`（反思 agent 专属模块）→ 经 `ReflectionRuntime.FinishRequested` 通知宿主销毁（不依赖委托父链）。宿主（OrangeApp）持有反思 agent 字典并管理其生成/启动/销毁。
+
+## 外部编辑与删除接口
+
+**外部可编辑接口（IExternallyEditable）**：
+内核模块向外部 UI 暴露可变字段快照的编辑接口，提供 `WriteSnapshot()`/`ApplySnapshot(reader)` 两方法（writer/reader 模式，快照含 `__type` 字段供编辑策略匹配）。与归档接口（IArchiveSerializable，重建语义）分离——编辑语义是"应用新数据"（仅可变字段快照）。实现类经 WriteSnapshot 决定暴露范围。放 `src/Editing/`。桥接层监视器经此接口取快照 → 匹配编辑策略 → 渲染编辑 UI → 应用修改写回。
+_Avoid_: 编辑接口（泛称，指实现类与机制的合称）
+
+**外部删除接口（IExternallyDeletable）**：
+内核模块向外部 UI 暴露"从所属 agent 删除自身"能力的接口，提供抽象方法 `DeleteSelf()`。与外部可编辑接口平行（同放 `src/Editing/`）。"允许继承的模块类别"由 `Agent.GetDeletableModules()` 扫描过滤 + 接口文档约定约束。`ModuleBase.DeleteSelf()` 虚方法提供默认完整注销（上下文贡献者 + 工具可见性贡献者 + 容器移除），接口实现者 override 添加额外注销逻辑后再调 `base.DeleteSelf()`。
+_Avoid_: 删除接口（泛称）、外部删除（泛称）
+
+**表单化（Formalize）**：
+对 JSON 数组施加[索引包装](#索引包装（Index-Packed Array）)的处理过程：为数组每个元素插入 `_index` 字段，并在外层包装对象顶层记录 `_count`。表单化静态 helper 方法一接受两个**等长** JSON 数组（全字段数组 + 可变数组），各自表单化后返回两个包装对象；方法二（[反表单化](#反表单化（Deformalize）)）按索引对齐合并回完整数组。用于数组向编辑快照暴露时"全字段结构对齐 + 仅[可变字段](#可变字段（Mutable-Field）)可编辑"的矛盾解决。由模块在 `WriteSnapshot` 内调用（模块最清楚可变字段），[反表单化](#反表单化（Deformalize）)由外部编辑逻辑调用（`ApplySnapshot` 直接接触完整结果数组）。
+_Avoid_: 序列化（归档语义，重建）、封装数组（泛称）
+
+**可变字段（Mutable Field）**：
+模块经外部编辑接口声明为可编辑的字段集合。在表单化协议中，模块以仅含可变字段的数组（`xxxMutable`）与全字段数组（`xxx`）配对暴露，表单推断只渲染可变字段。
+_Avoid_: 可编辑字段（泛称）
+
+**不可变字段（Immutable Field）**：
+快照中存在但不允许用户编辑的身份/时间戳等字段，随全字段数组暴露仅供结构对齐，不渲染为表单控件。反表单化时原项保留其值。
+_Avoid_: 只读字段（泛称）
+
+**索引包装（Index-Packed Array）**：
+[表单化](#表单化（Formalize）)数组的承载形态——JsonObject `{ "_count": N, "_items": [ { "_index": i, ... }, ... ] }`。`_count` = 索引数（数组长度），`_items` = 带 `_index` 的元素列表。表单推断逻辑以此识别"已表单化数组"（无 `_count`/`_index` 视为未表单化，直接报错），元素按 `_index` 对齐。
+_Avoid_: 包装数组（泛称）、索引数组
+
+**反表单化（Deformalize）**：
+表单化 helper 方法二——输入带[索引包装](#索引包装（Index-Packed Array）)的原始数组 + 修改过的可变数组，按 `_index` 对齐合并：原数组项保留不可变字段、以可变项字段覆盖可变字段；可变数组新增索引 → 新增项（仅可变字段）；原数组有而可变数组缺失的索引 → 删除该原项。输出新的完整数组（去索引包装）。
+_Avoid_: 合并数组（泛称）、解包装
 
 ## 模块化工具结果
 

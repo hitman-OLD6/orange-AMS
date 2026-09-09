@@ -11,11 +11,10 @@ namespace Orange.Ams;
 /// <summary>
 /// 对话历史模块--核心模块，持有 ContainerEntry 扁平列表。
 /// 实现 IContextContributor，构建方法遍历条目列表注入到操作容器。
-/// 实现 IToolVisibilityContributor：简化模型下不贡献工具（async_exec 已封存）。
 /// 归档序列化：持久化所有 ContainerEntry（UserInputEntry + ParseResultEntry），含 1+2N 配对记录。
 /// </summary>
 [ContextContributor(100)]
-public sealed class ConversationModule : CoreModuleBase, IContextContributor, IToolVisibilityContributor
+public sealed class ConversationModule : CoreModuleBase, IContextContributor
 {
     private readonly List<ContainerEntry> _entries = new();
     private readonly Lock _lock = new();
@@ -42,6 +41,21 @@ public sealed class ConversationModule : CoreModuleBase, IContextContributor, IT
         lock (_lock) _entries.Clear();
         // 通知桥接层刷新 UI 对话历史显示（否则 UI 保留已渲染的旧条目）。
         Owner?.AgentFlow?.PostFlowEvent(ConversationClearedEvent.Instance);
+    }
+
+    /// <summary>
+    /// 裁剪对话到指定条目数（S4/R3 可归档运行态归档回退用——回退到发请求前预记录的空闲态 ConversationBoundary，移除当前轮部分产物）。
+    /// count 超出现有条目数时不变；count 为负视为 0。
+    /// </summary>
+    public void TruncateTo(int count)
+    {
+        lock (_lock)
+        {
+            if (count < 0)
+                count = 0;
+            if (count < _entries.Count)
+                _entries.RemoveRange(count, _entries.Count - count);
+        }
     }
 
     /// <summary>
@@ -183,15 +197,32 @@ public sealed class ConversationModule : CoreModuleBase, IContextContributor, IT
         return false;
     }
 
-    /// <summary>构建方法：遍历条目列表注入到操作容器的 conversation section。连续 UserInputEntry 合并为一条 user 消息。</summary>
+    /// <summary>
+    /// 构建方法：遍历条目列表，按长度双阈值分流为长期/最新两段注入操作容器。
+    /// grill-context-section-ordering（R6-4）：阈值1（永久区最小保留，早期对话全放前缀区）+ 阈值2（后置区最大长度）。
+    /// conversation 长度 = min(阈值2, max(0, L - 阈值1))；conversation-long = L - conversation。
+    /// conversation（末尾区，注意力最强）；conversation-long（前缀区，追加式增长点即前缀缓存命中点）。
+    /// 连续 UserInputEntry 合并为一条 user 消息（以条目为切分单位，不切断单条记录）。
+    /// </summary>
     public ContextOperationContainer Build(ContextOperationContainer operations, BuildContext context)
     {
         lock (_lock)
         {
             // S12/FQ7：连续 UserInputEntry 合并为一条 user 消息（多 Fragment，内容用 \n\n 分隔）
             // 延迟创建：先累积 Fragment，flush 时才创建合并条目（避免提前快照丢失后续追加内容）
+            var pendingList = new List<ContainerEntry>();
             string? pendingBuildId = null;
             List<Fragment>? pendingFragments = null;
+
+            void FlushPending()
+            {
+                if (pendingBuildId is not null && pendingFragments is not null)
+                {
+                    pendingList.Add(CreateMergedUserEntry(pendingBuildId, pendingFragments));
+                    pendingBuildId = null;
+                    pendingFragments = null;
+                }
+            }
 
             foreach (var entry in _entries)
             {
@@ -216,23 +247,64 @@ public sealed class ConversationModule : CoreModuleBase, IContextContributor, IT
                 }
 
                 // 非 UserInputEntry：先 flush 待合并的 user 消息
-                if (pendingBuildId is not null && pendingFragments is not null)
-                {
-                    operations.Add(new InjectOperation("conversation",
-                        CreateMergedUserEntry(pendingBuildId, pendingFragments)));
-                    pendingBuildId = null;
-                    pendingFragments = null;
-                }
-
-                operations.Add(new InjectOperation("conversation", entry));
+                FlushPending();
+                pendingList.Add(entry);
             }
 
             // flush 末尾待合并的 user 消息
-            if (pendingBuildId is not null && pendingFragments is not null)
-                operations.Add(new InjectOperation("conversation",
-                    CreateMergedUserEntry(pendingBuildId, pendingFragments)));
+            FlushPending();
+
+            // 按长度双阈值分流（grill-context-section-ordering R6-4）：
+            // 阈值1 = 永久区最小保留（早期对话全放前缀区，命中 100%）；
+            // 阈值2 = 后置区最大长度（最新对话注意力强化）。
+            // conversation 长度 = min(阈值2, max(0, L - 阈值1))；conversation-long = L - conversation。
+            const int PermanentConversationCharThreshold = 4000; // 阈值1：永久区最小保留
+            const int LatestConversationCharThreshold = 500;     // 阈值2：后置区最大长度
+
+            var totalCharCount = 0;
+            foreach (var e in pendingList)
+                totalCharCount += GetEntryCharCount(e);
+
+            var targetConversation = Math.Min(
+                LatestConversationCharThreshold,
+                Math.Max(0, totalCharCount - PermanentConversationCharThreshold));
+
+            // splitIndex = 后置区起始索引；默认 = 条目数（无后置区，全部长期——规则1：L ≤ 阈值1 全放永久区）
+            var splitIndex = pendingList.Count;
+            if (targetConversation > 0)
+            {
+                var accumulated = 0;
+                for (var i = pendingList.Count - 1; i >= 0; i--)
+                {
+                    accumulated += GetEntryCharCount(pendingList[i]);
+                    if (accumulated >= targetConversation)
+                    {
+                        splitIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            // 注入：[0, splitIndex) → conversation-long（长期，前缀区）；[splitIndex, end] → conversation（最新，末尾区）
+            for (var i = 0; i < pendingList.Count; i++)
+            {
+                var section = i < splitIndex ? "conversation-long" : "conversation";
+                operations.Add(new InjectOperation(section, pendingList[i]));
+            }
         }
         return operations;
+    }
+
+    /// <summary>统计条目包裹消息的片段总字符数（用于对话历史切分）。</summary>
+    private static int GetEntryCharCount(ContainerEntry entry)
+    {
+        var total = 0;
+        foreach (var message in entry.ToMessages())
+        {
+            foreach (var fragment in message.Fragments)
+                total += fragment.Content.Length;
+        }
+        return total;
     }
 
     /// <summary>S12：创建合并后的 user 消息条目（多 Fragment）。</summary>
@@ -251,16 +323,6 @@ public sealed class ConversationModule : CoreModuleBase, IContextContributor, IT
     {
         ParseSystem = new ReplyParseSystem(this, owner);
         yield return ParseSystem;
-    }
-
-    // ===== 工具可见性贡献 =====
-
-    /// <summary>
-    /// 贡献工具可见性。简化模型下不贡献任何工具（async_exec 已封存）。
-    /// </summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        return Array.Empty<string>();
     }
 
 #if false

@@ -17,12 +17,22 @@ public sealed class AiRequestContext
     /// <summary>本次请求的模态过滤参数（所需模态接口类型集合），null 或空表示无模态要求。</summary>
     public IReadOnlySet<Type>? RequiredModalities { get; }
 
+    /// <summary>路由关键词（来自 RoleDefinition.Keyword）。</summary>
+    public RoutingKeyword Keyword { get; }
+
+    /// <summary>缓存优先（来自 RoleDefinition.CachePreferring）。</summary>
+    public bool CachePreferring { get; }
+
     public AiRequestContext(string roleId, string agentId, int textVolume,
-        IReadOnlySet<Type>? requiredModalities = null)
+        IReadOnlySet<Type>? requiredModalities = null,
+        RoutingKeyword keyword = RoutingKeyword.Value,
+        bool cachePreferring = false)
     {
         RoleId = roleId ?? throw new ArgumentNullException(nameof(roleId));
         AgentId = agentId ?? throw new ArgumentNullException(nameof(agentId));
         TextVolume = textVolume;
         RequiredModalities = requiredModalities;
+        Keyword = keyword;
+        CachePreferring = cachePreferring;
     }
 }

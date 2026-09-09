@@ -1,11 +1,12 @@
 using Orange.Ams;
+using Orange.Ams.Handles;
 using Orange.Ams.Tests.TestHelpers;
 
 using Xunit;
 
 namespace Orange.Ams.Tests;
 
-/// <summary>跟随模式决策逻辑（FollowTargetResolver）规则测试。</summary>
+/// <summary>跟随模式决策逻辑（FollowTargetResolver）规则测试（服务化后经 AT 句柄树 + 子 agent DelegationModule 判定活跃）。</summary>
 public sealed class FollowTargetResolverTests : IDisposable
 {
     public void Dispose()
@@ -15,15 +16,19 @@ public sealed class FollowTargetResolverTests : IDisposable
 
     private static Agent CreateAgent() => TestAgentFactory.Create();
 
-    /// <summary>在 parent 上注册子 agent 型委托后端（ChildAgentId 指向 child）。</summary>
-    private static SubAgentBackendModule RegisterDelegation(Agent parent, Agent child, string delegationId)
+    /// <summary>在 parent 上注册子 agent 型委托句柄（AT 句柄树，TargetAgentId 指向 child）+ 子 agent 的 DelegationModule。</summary>
+    private static void RegisterDelegation(Agent parent, Agent child, string delegationId)
     {
-        var backend = new SubAgentBackendModule(delegationId, "CodeAnalysis", "CodeAnalyzerRole")
+        parent.AgentTask ??= new AgentTask(parent);
+        var handle = parent.AgentTask.CreateAgentHandle(parent.MainHandle!, delegationId, null);
+        handle.SetTargetAgent(child);
+
+        if (child.GetModule<DelegationModule>() is null)
         {
-            ChildAgentId = child.Id,
-        };
-        parent.RegisterBackendModule(backend);
-        return backend;
+            var dm = new DelegationModule(delegationId, "CodeAnalysis", "formatted", new CancellationTokenSource(), parent.Id);
+            dm.Register(child);
+            child.ContextManager!.RegisterContributor(dm);
+        }
     }
 
     [Fact]
@@ -64,9 +69,9 @@ public sealed class FollowTargetResolverTests : IDisposable
         var m = CreateAgent();
         var a = CreateAgent();
         var b = CreateAgent();
-        var backendA = RegisterDelegation(m, a, "del-1");
+        RegisterDelegation(m, a, "del-1");
         RegisterDelegation(m, b, "del-2");
-        backendA.WriteReport("Success", """{"result":"ok"}"""); // a 已汇报 → 不活跃
+        a.GetModule<DelegationModule>()!.WriteReport("Success", """{"result":"ok"}"""); // a 已汇报 → 不活跃
 
         Assert.Equal(b, FollowTargetResolver.GetFirstActiveChild(m));
     }
@@ -89,8 +94,8 @@ public sealed class FollowTargetResolverTests : IDisposable
     {
         var m = CreateAgent();
         var a = CreateAgent();
-        var backendA = RegisterDelegation(m, a, "del-1");
-        backendA.WriteReport("Success", """{"result":"ok"}""");
+        RegisterDelegation(m, a, "del-1");
+        a.GetModule<DelegationModule>()!.WriteReport("Success", """{"result":"ok"}""");
 
         Assert.Equal(m, FollowTargetResolver.ResolveAfterReport(m, a.Id));
     }
@@ -101,9 +106,9 @@ public sealed class FollowTargetResolverTests : IDisposable
         var m = CreateAgent();
         var a = CreateAgent();
         var b = CreateAgent();
-        var backendA = RegisterDelegation(m, a, "del-1");
+        RegisterDelegation(m, a, "del-1");
         RegisterDelegation(m, b, "del-2");
-        backendA.WriteReport("Success", """{"result":"ok"}"""); // A 刚汇报
+        a.GetModule<DelegationModule>()!.WriteReport("Success", """{"result":"ok"}"""); // A 刚汇报
 
         Assert.Equal(b, FollowTargetResolver.ResolveAfterReport(m, a.Id));
     }
@@ -115,9 +120,9 @@ public sealed class FollowTargetResolverTests : IDisposable
         var a = CreateAgent();
         var b = CreateAgent();
         var b1 = CreateAgent();
-        var backendA = RegisterDelegation(m, a, "del-1");
+        RegisterDelegation(m, a, "del-1");
         RegisterDelegation(m, b, "del-2");
-        backendA.WriteReport("Success", """{"result":"ok"}"""); // A 已汇报
+        a.GetModule<DelegationModule>()!.WriteReport("Success", """{"result":"ok"}"""); // A 已汇报
         RegisterDelegation(b, b1, "del-b-b1"); // B 名下活跃委托 → 应继续下钻到 B1
 
         Assert.Equal(b1, FollowTargetResolver.ResolveAfterReport(m, a.Id));
@@ -128,8 +133,8 @@ public sealed class FollowTargetResolverTests : IDisposable
     {
         var m = CreateAgent();
         var a = CreateAgent();
-        var backendA = RegisterDelegation(m, a, "del-1");
-        backendA.WriteReport("Success", """{"result":"ok"}""");
+        RegisterDelegation(m, a, "del-1");
+        a.GetModule<DelegationModule>()!.WriteReport("Success", """{"result":"ok"}""");
         // 父下无其他活跃子 agent，目标 = 父；父自身也无活跃委托 → 停在父
         Assert.Equal(m, FollowTargetResolver.ResolveAfterReport(m, a.Id));
     }

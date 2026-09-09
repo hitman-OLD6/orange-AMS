@@ -1,4 +1,5 @@
 using Orange.Ams.Skills;
+using Orange.Ams.Tests.TestHelpers;
 
 using Xunit;
 
@@ -7,8 +8,16 @@ namespace Orange.Ams.Tests;
 /// <summary>
 /// SkillScanner 文件夹化扫描规则测试——根平铺 md、文件夹 SKILL.md、嵌套、撞名冲突、非 SKILL 不注册。
 /// </summary>
+[Collection("ams-tests")]
 public class SkillScannerTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public SkillScannerTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     [Fact]
     public async Task 扫描_文件夹SKILL_以目录名为skillId()
     {
@@ -133,8 +142,8 @@ public class SkillScannerTests
 
     // ── 辅助 ──
 
-    private static string NewRoot()
-        => Path.Combine(Path.GetTempPath(), "ams_scan_test_" + Guid.NewGuid().ToString("N"));
+    private string NewRoot()
+        => _fixture.CreateTempDir("ams-scan");
 
     private static string SkillsDir(string root)
         => Path.Combine(root, ".ams", "skills");
@@ -143,6 +152,6 @@ public class SkillScannerTests
     {
         foreach (var id in skillIds)
             SkillRegistry.Unregister(id);
-        try { Directory.Delete(root, true); } catch { }
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
     }
 }

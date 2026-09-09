@@ -29,8 +29,11 @@ public static class BuiltInDefinitions
         GrillAlignerRole.Definition,
         GrillAnswererRole.Definition,
         GrillReviewerRole.Definition,
+        // 主 agent 间委托 grill 角色（验收方 + 受审汇报者，2026-08-24）
+        DelegationReviewerRole.Definition,
+        GrillDefenderRole.Definition,
         // 内部/调试角色
-        CompressionRole.Definition,
+        ContextManagerRole.Definition,
         DebugTargetRole.Definition,
         DebugOriginRole.Definition,
         // MCP 增强角色
@@ -52,6 +55,8 @@ public static class BuiltInDefinitions
         LppExecutionRole.Definition,
         LppReviewRole.Definition,
         LppAftermathRole.Definition,
+        // 代码功能管理者（责任模型重构）
+        CodeFacetManagerRole.Definition,
     };
 
     /// <summary>全部内置委托定义。</summary>
@@ -75,8 +80,10 @@ public static class BuiltInDefinitions
         // 多阶段委托
         ProjectPlanningDelegation.Definition,
         TestProjectPlanningDelegation.Definition,
+        // 代码功能管理者委托（责任模型重构）
+        CodeFacetManagerDelegation.Definition,
         // 内部/调试委托
-        ContextCompressionDelegation.Definition,
+        ContextMaintenanceDelegation.Definition,
         DebugInternalDelegation.Definition,
     };
 
@@ -104,6 +111,8 @@ public static class BuiltInDefinitions
         // MCP 增强专属汇报
         UITestResultReportDefinition.Definition,
         ToolCreatorResultReportDefinition.Definition,
+        // 代码功能管理者汇报（责任模型重构）
+        CodeFacetManagerReportDefinition.Definition,
         // 内部委托专属汇报
         CompressionResultReport.Definition,
     };

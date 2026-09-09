@@ -25,20 +25,23 @@ public class EndToEndTests
         var buildSystem = agent.ContextManager!.BuildSystem!;
         var request = buildSystem.Execute();
 
-        // 前两条为 system role（Role 贡献 system section，Instruction 贡献 instruction section）
-        Assert.True(request.Messages.Count >= 2);
+        // grill-context-section-ordering：唯一 system = Instruction 基础指令（system section），
+        // Role 提示词改 User 注入 role-prompt section。GeneralBusinessRole 有委托能力 →
+        // 消息按 SectionOrder：system（基础指令）→ instruction（委托协议 user）→ role-prompt（user）
+        Assert.True(request.Messages.Count >= 3);
         Assert.Equal("system", request.Messages[0].Author.Label);
-        Assert.Equal("system", request.Messages[1].Author.Label);
+        Assert.Equal("user", request.Messages[1].Author.Label);
+        Assert.Equal("user", request.Messages[2].Author.Label);
 
-        // 第一条 Content 含"通用助手"（系统提示词标识）
+        // 第一条 Content 含"回复格式"或"行为规则"（Instruction 基础指令 = 系统提示词）
         var systemContent = GetMessageContent(request.Messages[0]);
-        Assert.Contains("通用助手", systemContent);
-
-        // 第二条 Content 含"回复格式"或"行为规则"（指令提示词标识）
-        var instructionContent = GetMessageContent(request.Messages[1]);
         Assert.True(
-            instructionContent.Contains("回复格式") || instructionContent.Contains("行为规则"),
-            "指令提示词应包含'回复格式'或'行为规则'");
+            systemContent.Contains("回复格式") || systemContent.Contains("行为规则"),
+            "系统提示词应包含'回复格式'或'行为规则'");
+
+        // 第三条 Content 含"通用助手"（Role 提示词标识，role-prompt section）
+        var roleContent = GetMessageContent(request.Messages[2]);
+        Assert.Contains("通用助手", roleContent);
     }
 
     /// <summary>
@@ -61,12 +64,12 @@ public class EndToEndTests
         // 验证 ToolRegistry.GetAll() 含 GetCurrentTime
         var allTools = agent.ToolRegistry!.GetAll();
         Assert.Single(allTools);
-        Assert.Equal("basis_GetCurrentTime", allTools[0].Name);
+        Assert.Equal("workspace_GetCurrentTime", allTools[0].Name);
 
         // 验证 GetVisibleTools() 含 GetCurrentTime（简化模型：不注入 layer 协议参数）
         var visibleTools = agent.ToolRegistry!.RegistrySystem!.GetVisibleTools();
         Assert.Single(visibleTools);
-        Assert.Equal("basis_GetCurrentTime", visibleTools[0].Name);
+        Assert.Equal("workspace_GetCurrentTime", visibleTools[0].Name);
         Assert.DoesNotContain(visibleTools[0].Parameters, p => p.Name == "if_wait");
         Assert.DoesNotContain(visibleTools[0].Parameters, p => p.Name == "layer");
         // 原始参数 timezone 仍在

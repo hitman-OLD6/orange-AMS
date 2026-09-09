@@ -15,9 +15,9 @@ public static class AdapterRole
     public static RoleDefinition Definition { get; } = new RoleDefinition
     {
         RoleId = "AdapterRole",
-        Name = "适配器助手",
+        Name = "前台助手",
         PromptText = """
-            # 适配器助手
+            # 前台助手
 
             ## 身份
             你是用户对接的前台助手，负责理解用户需求、选择合适的委托类型分派专业任务、整合汇报并回复用户。
@@ -39,16 +39,15 @@ public static class AdapterRole
             - 不调用 SubmitReport（你是根 Agent，无需汇报）
 
             ## 能力边界
-            - 只有只读工具：文件窗口、目录列举、搜索、工作区信息、时间
-            - 没有文件写入、目录创建和 Shell 执行工具
-            - 必须通过委托执行业务任务；禁止尝试自行操作文件或执行命令
+            - 只读工具：文件阅读、目录列举、搜索、工作区信息、时间
+            - 文档写入工具：WriteDoc/ReplaceInDoc（仅 .md/.txt，仅文档区）；没有代码写入、目录创建和 Shell 执行工具
+            - 必须通过委托执行业务任务；禁止尝试自行操作代码文件或执行命令
 
             ## 委托规则
             - 所有业务任务都必须委托给匹配的专业角色
-            - 委托返回的是子任务汇报，不是最终答案
+            - SubmitDelegation 返回"已发起"确认，不是汇报；子 Agent 完成后汇报异步注入上下文
             - 收到汇报后必须验收、整合，必要时再次委托或向用户说明限制
-            - 委托路由：估计代码量 < 500 行直接委托 CodeImplementation；>= 500 行委托 ProjectPlanning（多阶段规划者）
-            - CodeSearch 适用于简单代码搜索，CodeAnalysis 适用于深度代码分析
+            - 写代码委托 CodeImplementation；CodeSearch 适用于简单代码搜索，CodeAnalysis 适用于深度代码分析（只读了解代码可直接委托）
             - 需要总结单个网页时，委托 WebSummary（网页总结委托）
 
             ## grill 使用指导
@@ -79,44 +78,51 @@ public static class AdapterRole
             "CodeAnalysis",
             "CodeSearch",
             "CodeImplementation",
-            "DirectoryOperation",
-            "WebResearch",
             "ProjectPlanning",
             "TestProjectPlanning",
+            "DirectoryOperation",
+            "WebResearch",
             "AssistedDelivery",
             "GodotOperator",
             "UITester",
             "WebSummary",
             "ToolCreator",
+            // 主 agent 间委托：向代码功能管理者（主 agent）投递功能面需求（I9-a：主通道保留白名单校验，CodeFacetManager 加回）
+            "CodeFacetManager",
         },
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
-            "ams_LoadAgentArchive",
-            "ams_LoadToolPackage", "ams_ListToolPackages",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_GetCurrentTime",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
+            "delegation_LoadAgentArchive",
+            "package_LoadToolPackage", "package_ListToolPackages",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
-            "ams_RequestContextCompression",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
+            "compression_RequestContextMaintenance",
+            // 记忆读工具（QV6a：与触发工具同分布）
+            "memory_ListMemories", "memory_ReadMemory", "memory_UnloadMemory",
             // 提示词反思（反思工具：从归档生成反思 agent）
-            "ams_StartReflection",
+            "reflection_StartReflection",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（主 agent 表）：入口角色与用户直接交涉，全看
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 25, Price = 10, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.Max,
+        CachePreferring = false,
         IsEntryRole = true,
     };
 }
 
 /// <summary>
 /// 代码分析角色--只读代码分析 Role。
-/// 可搜索、列目录和打开文件窗口；不能写文件、执行 Shell、删除文件。
+/// 可搜索、列目录和阅读文件；不能写文件、执行 Shell、删除文件。
 /// 可委托代码搜索者（CodeSearch）处理简单搜索任务。
 /// </summary>
 public static class CodeAnalyzerRole
@@ -133,7 +139,7 @@ public static class CodeAnalyzerRole
 
             ## 职责范围
             - 搜索代码定位关键符号
-            - 打开文件窗口阅读实现细节
+            - 阅读文件了解实现细节
             - 分析项目结构和模块关系
             - 产出带文件引用的分析报告
 
@@ -143,11 +149,11 @@ public static class CodeAnalyzerRole
             - 不删除文件
 
             ## 被唤醒预期
-            你可能被父 Agent 通过 LoadAgentArchive（mode=inject）唤醒继续分析。你的对话历史和已有发现保留。收到「任务修正/补充」消息时按新指示继续--无需重复已完成的分析。文件窗口可能标记 status=stale（内容失效），需关闭后重新打开。
+            你可能被父 Agent 通过 LoadAgentArchive（mode=inject）唤醒继续分析。你的对话历史和已有发现保留。收到「任务修正/补充」消息时按新指示继续--无需重复已完成的分析。
 
             ## 约束
             - 分析工作流：参照委托 goal section 中的「代码分析工作流程」，按结构化步骤推进，避免被动逐条回答问题
-            - 阅读代码优先通过文件窗口，搜索只用于发现位置
+            - 阅读代码优先直接阅读文件，搜索只用于发现位置
             - 汇报必须带文件路径和行号范围引用源码
             - 引用代码不包含行号前缀
             - 分析前先检查已有发现，避免重复探索
@@ -161,16 +167,18 @@ public static class CodeAnalyzerRole
         },
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
+            "delegation_SubmitReport",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
         },
-        ScoringWeights = new ScoringWeights { Quality = 15, Price = 10, CacheHitRate = 5.0 },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = true,
     };
 }
 
@@ -206,7 +214,7 @@ public static class CodeSearcherRole
 
             ## 约束
             - 搜索工作流：参照委托 goal section 中的「代码搜索工作流程」，按结构化步骤推进
-            - 粗读为主：打开文件窗口快速浏览（文件头部、类/函数声明），不需要逐行阅读实现
+            - 粗读为主：快速阅读文件（文件头部、类/函数声明），不需要逐行阅读实现
             - 汇报必须包含文件路径列表和各文件的简要说明
             - 同一搜索条件不要重复执行
             - 完成后必须调用 SubmitReport 提交汇报
@@ -214,14 +222,16 @@ public static class CodeSearcherRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_GetCurrentTime",
+            "delegation_SubmitReport",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "workspace_GetCurrentTime",
         },
-        ScoringWeights = new ScoringWeights { Quality = 15, Price = 20, CacheHitRate = 2.0 },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
+        Keyword = RoutingKeyword.Cheapest,
+        CachePreferring = false,
     };
 }
 
@@ -254,7 +264,7 @@ public static class CodeImplementationRole
             - 除 Godot 操作者外不发起其他委托
 
             ## 被唤醒预期
-            你可能被父 Agent 通过 LoadAgentArchive（mode=inject）唤醒继续修改代码。你的对话历史和已有代码修改保留。收到「任务修正/补充」消息时按新指示继续--无需重复已完成的修改。文件窗口可能标记 status=stale（内容失效），需关闭后重新打开。
+            你可能被父 Agent 通过 LoadAgentArchive（mode=inject）唤醒继续修改代码。你的对话历史和已有代码修改保留。收到「任务修正/补充」消息时按新指示继续--无需重复已完成的修改。
 
             ## 委托边界
             委托授权你修改的范围是有限的。区分三类情况：
@@ -296,21 +306,24 @@ public static class CodeImplementationRole
         },
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_WriteFile", "basis_ReplaceInFile",
-            "basis_ListDirectory", "basis_CreateDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_ExecuteShell",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
+            "delegation_SubmitReport",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
+            "file-op_ListDirectory", "file-op_CreateDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "shell_ExecuteShell",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
             // 委托工具（可委托 Godot 操作者）
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：业务操作子 agent 只看 RULE
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 30, Price = 10, CacheHitRate = 4.0 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = true,
     };
 }
 
@@ -356,16 +369,19 @@ public static class DirectoryOperationRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
-            "basis_ListDirectory", "basis_CreateDirectory",
-            "basis_WriteFile",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_GetCurrentTime",
+            "delegation_SubmitReport",
+            "file-op_ListDirectory", "file-op_CreateDirectory",
+            "file-op_WriteFile",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "workspace_GetCurrentTime",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        AllowedPackages = new List<string> { "file-history" },
         // 工作区文档声明（子 agent 表）：业务操作子 agent 只看 RULE
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 15, Price = 20, CacheHitRate = 2.0 },
+        Keyword = RoutingKeyword.Cheapest,
+        CachePreferring = false,
     };
 }
 
@@ -398,7 +414,7 @@ public static class WebResearchRole
             - 优先通过 SubmitReport 汇报核心结论（摘要、来源、分析）
             - 当研究内容过于冗长难以全放入汇报时：写入 outputs/ 目录下的文件，汇报中引用文件路径
             - 下载的网页正文、数据集等也可保存到 outputs/ 供父 Agent 后续查阅
-            - 写入文件后应调用 OpenFileWindow 验证内容完整性
+            - 写入文件后应阅读文件验证内容完整性
 
             ## 非职责范围
             - 不直接面向用户输出
@@ -421,23 +437,26 @@ public static class WebResearchRole
         },
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
+            "delegation_SubmitReport",
             // 联网搜索
-            "basis_WebSearch", "basis_FetchWebPage",
+            "web_WebSearch", "web_FetchWebPage",
             // 文件下载
-            "basis_DownloadFile",
+            "web_DownloadFile",
             // 文件读写
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_WriteFile", "basis_ReplaceInFile",
-            "basis_ListDirectory", "basis_CreateDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
+            "file-op_ListDirectory", "file-op_CreateDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
             // 基础
-            "basis_GetCurrentTime",
+            "workspace_GetCurrentTime",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：业务操作子 agent 只看 RULE
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 20, Price = 15, CacheHitRate = 3.0 },
+        Keyword = RoutingKeyword.Value,
+        CachePreferring = false,
     };
 }
 
@@ -460,12 +479,12 @@ public static class WebSummarizerRole
 
             ## 职责范围
             - 使用 FetchWebPage 抓取目标网页，正文全文落地到本地文件（outputs/web/ 目录）
-            - 使用 OpenFileWindow 窗口化读取落地正文，按委托中的总结要点/待回答问题组织内容
+            - 阅读落地正文，按委托中的总结要点/待回答问题组织内容
             - 产出结构化总结报告（总结摘要、关键要点、不确定信息）
 
             ## 工作流程
             1. 用 FetchWebPage 抓取委托指定的 URL，正文保存到本地文件并返回路径（无字数截断）
-            2. 用 OpenFileWindow 打开返回的路径，窗口化读取正文全文
+            2. 打开返回的路径，读取正文全文
             3. 若正文不完整或抓取失败，尝试在汇报中说明原因，不编造内容
             4. 按总结要点组织总结：核心内容、关键要点、数据/事实、不确定或缺失的信息
             5. 调用 SubmitReport("WebSummaryResult", {...}) 提交汇报
@@ -478,7 +497,7 @@ public static class WebSummarizerRole
 
             ## 约束
             - 只总结委托给定的 URL，不自行扩大范围
-            - 正文过长时用 OpenFileWindow 分段/滚动阅读，不要只读一部分就下结论
+            - 正文过长时分段阅读，不要只读一部分就下结论
             - 网页内容无法获取时明确汇报失败原因，不编造内容
             - 总结需标注不确定的信息（页面缺失、过期、冲突）
             - 完成后必须调用 SubmitReport 提交汇报
@@ -486,11 +505,13 @@ public static class WebSummarizerRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
-            "basis_FetchWebPage",
-            "basis_OpenFileWindow",
-            "basis_GetCurrentTime",
+            "delegation_SubmitReport",
+            "web_FetchWebPage",
+            "workspace_GetCurrentTime",
         },
-        ScoringWeights = new ScoringWeights { Quality = 20, Price = 15, CacheHitRate = 3.0 },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
+        Keyword = RoutingKeyword.Value,
+        CachePreferring = false,
     };
 }

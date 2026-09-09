@@ -6,8 +6,8 @@ using Orange.Ams.AiService;
 /// <summary>
 /// API 请求机制--附着在 AiServiceModule 上。
 /// 承载"调用 manager 分配服务->发送->处理硬错误降级"的发送硬逻辑。
-/// 接收 AiRequestContext（选择参数：roleId, agentId, textVolume）+ AiRequest（请求内容），
-/// 循环调用 manager.SelectService 获取最优服务并尝试发送。
+/// 接收 AiRequestContext（选择参数：roleId, agentId, textVolume, keyword, cachePreferring）+ AiRequest（请求内容），
+/// 循环申请/复用路由令牌获取服务并尝试发送。
 /// </summary>
 public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : SystemBase(host, owner)
 {
@@ -23,15 +23,29 @@ public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : System
 
         while (true)
         {
-            var service = manager.SelectService(context.RoleId, context.AgentId, context.TextVolume, context.RequiredModalities);
+            // token 申请/复用（无 token 或已删除则申请）
+            var token = Owner.Role!.RoutingToken;
+            if (token is null)
+            {
+                token = manager.AcquireToken(context.RoleId, context.AgentId, context.Keyword, context.CachePreferring, context.RequiredModalities);
+                if (token is null)
+                    break; // 无可用服务
+                Owner.Role!.RoutingToken = token;
+            }
+
+            var service = manager.GetServiceByToken(token.Value);
             if (service is null)
-                break; // 无可用服务
+            {
+                // 映射已被 30 分钟惰性释放 / 接管，清空后重新申请
+                Owner.Role!.RoutingToken = null;
+                continue;
+            }
 
             try
             {
                 var response = await service.SendAsync(request, retryPolicy, ct).ConfigureAwait(false);
-                // 成功 -> 更新缓存映射表
-                manager.UpdateCacheMapping(service.ServiceId, context.RoleId, context.AgentId, context.TextVolume);
+                // 成功 -> 滑动窗口重置计时
+                manager.TouchToken(token.Value);
                 return response;
             }
             catch (AiServiceException ex)
@@ -48,6 +62,10 @@ public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : System
                 {
                     throw;
                 }
+
+                // Q7：服务出错 -> 删 token，循环重申请
+                manager.RemoveToken(token.Value);
+                Owner.Role!.RoutingToken = null;
                 errors.Add(ex);
             }
         }
@@ -77,9 +95,22 @@ public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : System
 
         while (true)
         {
-            var service = manager.SelectService(context.RoleId, context.AgentId, context.TextVolume, context.RequiredModalities);
+            // token 申请/复用
+            var token = Owner.Role!.RoutingToken;
+            if (token is null)
+            {
+                token = manager.AcquireToken(context.RoleId, context.AgentId, context.Keyword, context.CachePreferring, context.RequiredModalities);
+                if (token is null)
+                    break; // 无可用服务
+                Owner.Role!.RoutingToken = token;
+            }
+
+            var service = manager.GetServiceByToken(token.Value);
             if (service is null)
-                break; // 无可用服务
+            {
+                Owner.Role!.RoutingToken = null;
+                continue;
+            }
 
             AiResponse? finalResponse = null;
             var anyChunkWritten = false;
@@ -96,9 +127,9 @@ public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : System
                         finalResponse = chunk.FinalResponse;
                 }
 
-                // 流正常结束 -> 完成 Channel，更新缓存映射表，返回完整响应
+                // 流正常结束 -> 完成 Channel，滑动窗口重置计时，返回完整响应
                 bridgeChannel.Writer.Complete();
-                manager.UpdateCacheMapping(service.ServiceId, context.RoleId, context.AgentId, context.TextVolume);
+                manager.TouchToken(token.Value);
                 return finalResponse
                     ?? throw new InvalidOperationException("流式响应缺少 Done chunk");
             }
@@ -125,6 +156,9 @@ public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : System
                     bridgeChannel.Writer.Complete();
                     throw;
                 }
+
+                manager.RemoveToken(token.Value);
+                Owner.Role!.RoutingToken = null;
                 errors.Add(ex);
             }
             catch (OperationCanceledException)
@@ -139,6 +173,10 @@ public sealed class ApiRequestSystem(AiServiceModule host, Agent owner) : System
                     bridgeChannel.Writer.Complete(ex);
                     throw;
                 }
+
+                // 流前未知错误 -> 删 token 重选
+                manager.RemoveToken(token.Value);
+                Owner.Role!.RoutingToken = null;
                 errors.Add(ex);
             }
         }

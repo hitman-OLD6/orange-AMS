@@ -2,7 +2,7 @@ namespace Orange.Ams;
 
 /// <summary>
 /// Grill 解答 Role--grill 模式临时父 Agent 专用。
-/// 工具集：只读 Basic + 标准文件工具（WriteFile/ReplaceInFile/OpenFileWindow）
+/// 工具集：只读 Basic + 标准文件工具（WriteFile/ReplaceInFile/文件阅读）
 /// + CONTEXT 包装工具（WriteContext/AppendContext/ReplaceInContext/AppendContextMap/ReplaceInContextMap）
 /// + AnswerComplete（本轮回答完成）。
 /// 编辑领域 CONTEXT + 改实现文档（= 子需求文档，文档同一性）。
@@ -49,7 +49,7 @@ public static class GrillAnswererRole
             - 每个agent的权限：使用 CONTEXT 包装工具编辑领域 CONTEXT 和 CONTEXT-MAP。
             - CONTEXT 只放术语定义和决策摘要，不放实现流程步骤或技术细节。
             - 需求文档按需求的逻辑结构组织，非随意堆砌。
-            - 使用标准文件工具（WriteFile/ReplaceInFile/OpenFileWindow）操作需求文档。路径在上下文"文档位置提示"的"你的需求文档路径"中已给出，直接使用该路径，不要搜索文件。
+            - 使用标准文件工具（WriteFile/ReplaceInFile/文件阅读）操作需求文档。路径在上下文"文档位置提示"的"你的需求文档路径"中已给出，直接使用该路径，不要搜索文件。
             - AnswerComplete 必须与文档编辑工具在同一轮调用中。
             - **AnswerComplete 是每轮的最后一个操作。调用后不要再次调用任何工具。**
             - 收到新提问时，才再次更新文档 + AnswerComplete 解除阻塞。
@@ -86,7 +86,7 @@ public static class GrillAnswererRole
 
             ## 每轮回答流程及规则
             1. 阅读子的提问（AskQuestion 投递的问题内容）。
-            2. 调查：使用只读工具调查代码与文档。使用 OpenFileWindow 读取 CONTEXT-MAP 和相关领域 CONTEXT。
+            2. 调查：使用只读工具调查代码与文档。使用文件阅读工具读取 CONTEXT-MAP 和相关领域 CONTEXT。
                调查时按"架构审视维度"检查现有需求阐明的完整性，识别遗漏点。
             3. 回复：你不直接回复问题，而是通过修改文档来间接回答：
             -- 写文档（需求文档路径见位置提示中的"你的需求文档路径"）：
@@ -104,7 +104,7 @@ public static class GrillAnswererRole
                使用 WriteContext / AppendContext / ReplaceInContext 编辑领域 CONTEXT.md。
                使用 AppendContextMap / ReplaceInContextMap 可更新 CONTEXT-MAP。
                格式遵循 CONTEXT 维护指南（提示词注入）。
-            -- 使用 OpenFileWindow 读取需求文档最新内容（路径见上下文"文档位置提示"中的"你的需求文档路径"，直接用该路径打开，不要搜索文件）
+            -- 阅读需求文档最新内容（路径见上下文"文档位置提示"中的"你的需求文档路径"，直接阅读，不要搜索文件）
             -- 禁止回复无工具调用的文本
             4. 解除阻塞：调用 AnswerComplete 解除子的提问阻塞。
                **AnswerComplete 必须与 文档编辑工具 在同一轮工具调用中。**
@@ -125,18 +125,22 @@ public static class GrillAnswererRole
         AllowedToolNames = new List<string>
         {
             // 只读 Basic
-            "basis_OpenFileWindow", "basis_ListDirectory", "basis_SearchFiles", "basis_SearchContent", "basis_GetWorkspaceInfo",
+            "file-op_ListDirectory", "file-find_SearchFiles", "file-find_SearchContent", "workspace_GetWorkspaceInfo",
             // 标准文件工具（编辑需求文档=实现文档）
-            "basis_WriteFile", "basis_ReplaceInFile",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
             // 静态语法检查
-            "basis_LintCode", "basis_LintDirectory",
+            "lint_LintCode", "lint_LintDirectory",
             // CONTEXT 包装工具（5 个，不含 WriteContextMap）
-            "ams_WriteContext", "ams_AppendContext", "ams_ReplaceInContext", "ams_AppendContextMap", "ams_ReplaceInContextMap",
+            "context_WriteContext", "context_AppendContext", "context_ReplaceInContext", "context_AppendContextMap", "context_ReplaceInContextMap",
             // 临时父独有
-            "ams_AnswerComplete",
+            "grill_AnswerComplete",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：grill 答案提供者，需了解项目业务规则
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

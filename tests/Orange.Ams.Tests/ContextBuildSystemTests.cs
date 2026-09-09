@@ -65,10 +65,11 @@ public class ContextBuildSystemTests
         var buildSystem = new Systems.ContextBuildSystem(contextManager, agent);
         var request = buildSystem.Execute();
 
-        // Role 贡献 system 消息，Instruction 贡献 instruction 消息（inquiry-protocol 注入已搁置），Conversation 无条目
+        // grill-context-section-ordering：Instruction 基础指令贡献唯一 system（system section），
+        // Role 贡献 role-prompt（user），Conversation 无条目。消息按 SectionOrder：system → role-prompt。
         Assert.Equal(2, request.Messages.Count);
         Assert.Equal("system", request.Messages[0].Author.Label);
-        Assert.Equal("system", request.Messages[1].Author.Label);
+        Assert.Equal("user", request.Messages[1].Author.Label);
         Assert.Null(request.Tools);
     }
 
@@ -100,11 +101,11 @@ public class ContextBuildSystemTests
         var buildSystem = new Systems.ContextBuildSystem(contextManager, agent);
         var request = buildSystem.Execute();
 
-        // Role (system) + testContributor (system) + Instruction (system instruction，inquiry-protocol 已搁置) = 3 条 system 消息
+        // grill-context-section-ordering：Instruction 基础指令（system）+ Role role-prompt（user）+ testContributor role-prompt（user）= 3 条消息
         Assert.Equal(3, request.Messages.Count);
         Assert.Equal("system", request.Messages[0].Author.Label);
-        Assert.Equal("system", request.Messages[1].Author.Label);
-        Assert.Equal("system", request.Messages[2].Author.Label);
+        Assert.Equal("user", request.Messages[1].Author.Label);
+        Assert.Equal("user", request.Messages[2].Author.Label);
     }
 
     [Fact]
@@ -120,10 +121,10 @@ public class ContextBuildSystemTests
         var buildSystem = new Systems.ContextBuildSystem(agent.ContextManager!, agent);
         var request = buildSystem.Execute();
 
-        // Role (system) + Instruction (system，inquiry-protocol 已搁置) + Conversation (user) = 3 条消息
+        // grill-context-section-ordering：Instruction（system）+ Role role-prompt（user）+ Conversation（user）= 3 条消息
         Assert.Equal(3, request.Messages.Count);
         Assert.Equal("system", request.Messages[0].Author.Label);
-        Assert.Equal("system", request.Messages[1].Author.Label);
+        Assert.Equal("user", request.Messages[1].Author.Label);
         Assert.Equal("user", request.Messages[2].Author.Label);
     }
 

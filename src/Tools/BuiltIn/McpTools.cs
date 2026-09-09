@@ -7,7 +7,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// MCP 直接加载工具集 -- LoadMcpServer / UnloadMcpServer。
 /// 加载/卸载逻辑委托给 <see cref="McpLoader"/>。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("mcp")]
 public static class McpTools
 {
     [ToolFunction("加载 MCP Server 连接，将其提供的工具注册到当前 Agent。返回可用工具列表。适合小任务场景，大型任务请使用 AssistedDelivery 委托。")]

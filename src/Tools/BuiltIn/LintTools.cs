@@ -1,4 +1,9 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 using HtmlAgilityPack;
+
+using Orange.Ams.Serialization;
 
 namespace Orange.Ams.Tools.BuiltIn;
 
@@ -8,13 +13,15 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 已安装工具链（tsc/node/python/gcc/go/rustc/javac），缺失时降级内置轻量检查（mode=fallback）；
 /// HTML 用 HtmlAgilityPack 解析、CSS 内置轻量（mode=builtin）。输出结构化 JSON。
 /// </summary>
-[ToolPackage("basis")]
+[ToolPackage("lint")]
 public static class LintTools
 {
     private const int DefaultTimeoutSeconds = 120;
     private const int MaxLintFiles = 200;
     private const long MaxLintFileSize = 2 * 1024 * 1024; // 2 MB
     private const int MaxLintDirDepth = 20;
+    private const int MaxOutputChars = 2000;       // 返回 JSON 字符数上限，超出仅返回统计（不输出诊断正文）
+    private const int MaxCodeSummaryEntries = 10;  // 超限统计中按错误码聚合的最大条目数
 
     private static readonly HashSet<string> IgnoredDirs = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -66,7 +73,7 @@ public static class LintTools
             }
 
             var results = await CheckResolvedAsync(workspaceRoot, resolved, ct);
-            return BuildResult(results, paths.Count);
+            return BuildResult(results, paths.Count, context.ToolCallId);
         }
         catch (OperationCanceledException)
         {
@@ -128,7 +135,7 @@ public static class LintTools
             }
 
             var results = await CheckResolvedAsync(workspaceRoot, resolved, ct);
-            return BuildResult(results, files.Count);
+            return BuildResult(results, files.Count, context.ToolCallId);
         }
         catch (OperationCanceledException)
         {
@@ -269,7 +276,8 @@ public static class LintTools
 
     private static object BuildResult(
         List<LintFileResult> results,
-        int totalRequested)
+        int totalRequested,
+        string toolCallId)
     {
         var errorCount = 0;
         var warningCount = 0;
@@ -285,7 +293,8 @@ public static class LintTools
                 timedOutCount++;
         }
 
-        return new
+        // 键名剥离（对齐 SearchFile）：results[] 与各 diagnostics[] 均剥离；code=null 归一 ""（保证结构一致分组）
+        var node = JsonSerializer.SerializeToNode(new
         {
             summary = new
             {
@@ -298,7 +307,35 @@ public static class LintTools
                 timedOutCount,
             },
             results = results.Select(ToOutputObject).ToList(),
-        };
+        });
+        if (node is JsonObject obj && obj["results"] is JsonArray resultsArray)
+        {
+            KeyStripper.Strip(resultsArray);
+            foreach (var r in resultsArray)
+            {
+                if (r is JsonObject ro && ro["diagnostics"] is JsonArray da)
+                    KeyStripper.Strip(da);
+            }
+        }
+
+        var json = node!.ToJsonString();
+        if (json.Length > MaxOutputChars)
+        {
+            // 范围过大：仅返回统计（涉及文件数 + 错误码分布），不输出诊断正文
+            var totalDiagnostics = results.Sum(r => r.Diagnostics.Count);
+            var affectedFiles = results.Count(r => r.Diagnostics.Count > 0);
+            var codeDist = results
+                .SelectMany(r => r.Diagnostics)
+                .GroupBy(d => string.IsNullOrEmpty(d.Code) ? "(无)" : d.Code)
+                .OrderByDescending(g => g.Count())
+                .Take(MaxCodeSummaryEntries)
+                .Select(g => $"{g.Key}×{g.Count()}");
+            return ToolResult.Error(toolCallId,
+                $"检查结果过大：{results.Count} 个文件 / {totalDiagnostics} 条诊断 / {errorCount} 错误 / {warningCount} 警告，" +
+                $"序列化后 {json.Length} 字符超过 {MaxOutputChars} 字符上限，建议缩小检查范围后重试。涉及文件数：{affectedFiles}。" +
+                $"按错误码分布：{string.Join(", ", codeDist)}");
+        }
+        return node;
     }
 
     private static object ToOutputObject(LintFileResult r) => new
@@ -314,7 +351,7 @@ public static class LintTools
             severity = d.Severity,
             message = d.Message,
             rule = d.Rule,
-            code = d.Code,
+            code = d.Code ?? "",
         }).ToList(),
     };
 

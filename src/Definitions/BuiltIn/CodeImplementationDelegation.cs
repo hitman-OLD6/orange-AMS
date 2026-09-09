@@ -14,12 +14,12 @@ public static class CodeImplementationDelegation
         Name = "代码实现委托",
         Description = "代码实现任务。读写工作区文件，可执行构建和测试验证。当前阶段不允许删除文件。",
         DelegationCategory = DelegationCategory.Operation,
-        BackendConfigJson = JsonSerializer.SerializeToNode(new SubAgentBackendConfig { BoundRoleId = "CodeImplementationRole" }, DefinitionsJsonOptions.Options)?.AsObject(),
+        BackendConfigJson = JsonSerializer.SerializeToNode(new SubAgentBackendConfig { BoundRoleId = "CodeImplementationRole", TimeoutSeconds = 2400 }, DefinitionsJsonOptions.Options)?.AsObject(),
         ReportDefinitionIds = new List<string> { "CodeImplementationResult" },
         FormType = typeof(CodeImplementationForm),
         WorkflowPrompt = """
             ## 代码实现工作流程
-            1. 先理解现有代码再修改--打开文件窗口阅读相关实现
+            1. 先理解现有代码再修改--阅读相关实现
             2. 修改优先使用补丁式替换（ReplaceInFile），新建文件用 WriteFile
             3. 修改后执行构建或测试验证（ExecuteShell）
             4. 自验证节点：确保修改不引入编译错误

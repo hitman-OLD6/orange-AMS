@@ -16,7 +16,7 @@ public class DelegationContextTests
     {
         var linkedCts = new CancellationTokenSource();
         var agent = TestAgentFactory.Create();
-        var module = new DelegationModule(agent.DelegationHandler!, "TestDelegation", "委托任务内容", linkedCts);
+        var module = new DelegationModule("test-del", "TestDelegation", "委托任务内容", linkedCts, Guid.Empty);
 
         var operations = new ContextOperationContainer();
         var result = module.Build(operations, new BuildContext());
@@ -63,9 +63,9 @@ public class DelegationContextTests
         // 两步注入：基础指令（System）+ 委托协议（User + tag）
         Assert.Equal(2, result.Operations.Count);
 
-        // 基础指令：instruction section，AuthorRole.System
+        // 基础指令：system section（唯一 system，grill-context-section-ordering），AuthorRole.System
         var baseOp = (InjectOperation)result.Operations[0];
-        Assert.Equal("instruction", baseOp.Section);
+        Assert.Equal("system", baseOp.Section);
         var baseMessages = baseOp.Entry.ToMessages();
         Assert.Single(baseMessages);
         Assert.Equal(AuthorRole.System, baseMessages[0].Author);
@@ -82,7 +82,7 @@ public class DelegationContextTests
         Assert.Contains("处理能力缺口汇报", protocolMessages[0].Fragments[0].Content);
         Assert.Contains("ToolCreator", protocolMessages[0].Fragments[0].Content);
         Assert.Contains("继续向你的上级汇报", protocolMessages[0].Fragments[0].Content);
-        Assert.Contains("ams_ListToolPackages", protocolMessages[0].Fragments[0].Content);
+        Assert.Contains("package_ListToolPackages", protocolMessages[0].Fragments[0].Content);
     }
 
     [Fact]
@@ -109,10 +109,11 @@ public class DelegationContextTests
         var operations = new ContextOperationContainer();
         var result = module.Build(operations, new BuildContext());
 
-        // 仅基础指令（System），无委托协议；询问协议注入已搁置（2026-08-06）
+        // 仅基础指令（System），无委托协议；询问协议注入已搁置（2026-08-06）。
+        // 基础指令注入 system section（grill-context-section-ordering）。
         Assert.Single(result.Operations);
         var op = (InjectOperation)result.Operations[0];
-        Assert.Equal("instruction", op.Section);
+        Assert.Equal("system", op.Section);
         var messages = op.Entry.ToMessages();
         Assert.Single(messages);
         Assert.Equal(AuthorRole.System, messages[0].Author);

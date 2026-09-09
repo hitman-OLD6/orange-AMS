@@ -1,6 +1,6 @@
 ﻿# Grill 模式与任务知识库术语表
 
-grill 模式（任务级高级思考模式）下的术语定义。涵盖任务知识库（TKB）、CONTEXT 文件体系、双轨写入制、对齐/实现阶段、委托绑定、文档同一性等机制。
+grill 模式（任务级高级思考模式）下的术语定义。涵盖 CONTEXT 文件体系、双轨写入制、对齐/实现阶段、委托绑定、文档同一性、需求/实现文档管理（DocManagerModule，2026-07-27 替代 TKB）等机制。
 
 > 注：grill 模式已迁移到新委托后端（2026-07-18）。CONTEXT 文件体系为**文件系统维护**，自由 markdown 格式（模仿 grill-with-docs skill 的 `CONTEXT.md`/`CONTEXT-MAP.md` 管理模式）。**CONTEXT-MAP 为项目级文档**（2026-07-21 裁定），per-workspace 共享，CONTEXT 目录**扁平化**（按领域命名，不再与 agent 树同构）。CONTEXT **读取使用标准文件工具**（OpenFileWindow 等），**编辑使用 [CONTEXT 包装工具](#context-包装工具context-wrapper-tool)**（限制路径到 `.ams/context/`，保证 aligner 只编辑 CONTEXT 文件）。编辑格式照抄 grill-with-docs skill 的 CONTEXT-FORMAT.md 要求。可见性模型为提示词驱动：agent 读 CONTEXT-MAP，按相关性选取并读取领域 CONTEXT。需求/实现文档使用文件系统存储（`.ams-docs/` 目录，DocManagerModule 管理，2026-07-27 重构）。
 >
@@ -13,11 +13,11 @@ grill 模式（任务级高级思考模式）下的术语定义。涵盖任务�
 _Avoid_: 会话、任务实例
 
 **grill 模式（Grill Mode）**：
-任务级可选的高级思考模式，由 `TaskConfigModule.EnableGrillMode` 配置启用。启用后委托走新 grill 流程--委托提交后不直接开始业务：先生成 **Grill提问者Agent**（子 agent，初始 Role=GrillAlignerRole），同时克隆父 agent 为**临时父Agent**。双方通过 tool 手递手移交控制权轮流运作--提问者向临时父提问（基于委托内容 + GrillAlignerRole 提示词），临时父以修改子 agent 的[需求文档](#需求文档requirement-doc)作为回答（父实现文档 = 子需求文档，[文档同一性](#文档同一性document-identity)），直到提问者判定所有决策已阐明。之后切到委托要求的 Role 正常执行业务。业务完成后子 agent 直接调 `SubmitReport` 提交汇报，委托后端拦截成功类汇报并触发[验收者Agent](#验收者agentgrill-reviewer-agent)（从父 agent 克隆，Role=GrillReviewerRole）审查汇报与产物。验收确认则验收者调 `AcceptAndReport` 原样采纳子 agent 的汇报，驳回则调 `RejectWithFeedback` 返回反馈，子 agent 修改后重新提交汇报（最多 `MaxReviewRounds=5` 轮）。三阶段：对齐 -> 实现 -> 验收。未启用时无 TKB、无连接器、无新工具，对现有流程零影响。
+任务级可选的高级思考模式，由 `TaskConfigModule.EnableGrillMode` 配置启用。启用后委托走新 grill 流程--委托提交后不直接开始业务：先生成 **Grill提问者Agent**（子 agent，初始 Role=GrillAlignerRole），同时克隆父 agent 为**临时父Agent**。双方通过 tool 手递手移交控制权轮流运作--提问者向临时父提问（基于委托内容 + GrillAlignerRole 提示词），临时父以修改子 agent 的[需求文档](#需求文档requirement-doc)作为回答（父实现文档 = 子需求文档，[文档同一性](#文档同一性document-identity)），直到提问者判定所有决策已阐明。之后切到委托要求的 Role 正常执行业务。业务完成后子 agent 直接调 `SubmitReport` 提交汇报，委托后端拦截成功类汇报并触发[验收者Agent](#验收者agentgrill-reviewer-agent)（从父 agent 克隆，Role=GrillReviewerRole）审查汇报与产物。验收确认则验收者调 `AcceptAndReport` 原样采纳子 agent 的汇报，驳回则调 `RejectWithFeedback` 返回反馈，子 agent 修改后重新提交汇报（最多 `MaxReviewRounds=5` 轮）。三阶段：对齐 -> 实现 -> 验收。未启用时无 grill 基础设施（DocManagerModule 注册、CONTEXT 目录树）、无新工具，对现有流程零影响。
 _Avoid_: 深度思考（泛义）
 
 **grill 基础设施（Grill Infrastructure）**：
-`TaskConfigModule.EnableGrillMode=true` 时启用的基础设施层，包括 `KBConnectorModule` 注册、CONTEXT 目录树创建、需求/实现文档注入。**无论 `SubmitDelegation` 的 `useGrill` 参数是否为 true**，只要任务级 grill 模式启用，子 agent 都会获得 grill 基础设施--因为子 agent 可能向下游发起使用 grill 对齐的委托，需要 KB 连接器提供 CONTEXT 目录树。grill 基础设施使子 agent 能读取 CONTEXT 背景和需求/实现文档，但不触发对齐流程。
+`TaskConfigModule.EnableGrillMode=true` 时启用的基础设施层，包括 `DocManagerModule` 注册（需求/实现文档文件系统管理，2026-07-27 替代原 KBConnectorModule）、CONTEXT 目录树创建、需求/实现文档注入。**无论 `SubmitDelegation` 的 `useGrill` 参数是否为 true**，只要任务级 grill 模式启用，子 agent 都会获得 grill 基础设施--因为子 agent 可能向下游发起使用 grill 对齐的委托，需要 DocManagerModule 提供需求/实现文档目录。grill 基础设施使子 agent 能读取 CONTEXT 背景和需求/实现文档，但不触发对齐流程。
 _Avoid_: grill 对齐流程（基础设施不含对齐阶段）
 
 **grill 对齐流程（Grill Alignment Flow）**：
@@ -29,6 +29,10 @@ _Avoid_: grill 模式（此名指任务级总开关，含基础设施+对齐流�
 **Grill提问者Agent（Grill Questioner Agent）**：
 grill 模式下子 agent 的对齐驱动力。初始 Role=GrillAlignerRole，基于委托内容 + GrillAlignerRole 提示词向[临时父Agent](#临时父agenttemp-parent-agent)提问框架性决策问题。判定对齐完成后调 `SwitchToImplementation` 切到 `BoundRoleId`，转执行业务。
 _Avoid_: 提问 agent、对齐 agent
+
+**临时对齐者（Temp Aligner Agent）**（**已删除，2026-08-24 管理者机制重构为主 agent 间委托后不再使用**）：
+[管理者](../../Ams/src/CONTEXT-delegation.md)场景下 grill 对齐的驱动力——从管理者克隆的临时 agent（Role=GrillAlignerRole），与[临时父Agent](#临时父agenttemp-parent-agent)（规划者克隆）进行 grill 对齐产出需求文档，对齐完成后销毁（不切 Role、不执行业务，业务由管理者本体承接）。与 [Grill提问者Agent](#grill提问者agentgrill-questioner-agent) 的区别：后者是子 agent 本体（被委托者）以 GrillAlignerRole 启动、对齐后原地切业务 Role；前者是长期资源[管理者](../../Ams/src/CONTEXT-delegation.md)的临时克隆，用完即销毁，管理者本体不切 Role、不阻塞。
+_Avoid_: Grill提问者Agent（管理者本体不可原地切 Role，需克隆）
 
 **临时父Agent（Temp Parent Agent）**：
 grill 对齐阶段从父 agent 克隆的临时 agent（Role=GrillAnswererRole）。接收[Grill提问者Agent](#grill提问者agentgrill-questioner-agent)的询问（子->父**单向**提问）。工具集：只读 Basic 工具 + [CONTEXT 包装工具](#context-包装工具context-wrapper-tool) + 文档工具 + "本轮回答完成"工具。回答方式：通过包装工具编辑[项目级 CONTEXT](#context目录context-directory) 下的领域 CONTEXT.md + 改[实现文档](#实现文档implementation-doc)（= 子的需求文档，[文档同一性](#文档同一性document-identity)）。创建/更新领域 CONTEXT 目录和 [CONTEXT-MAP](#context-map) 也通过包装工具完成。委托结束后统一销毁。
@@ -45,6 +49,18 @@ _Avoid_: AnswererRole（此名指普通询问-解答的 Role，不含 KB 编辑�
 **验收者Agent（Grill Reviewer Agent）**：
 grill 模式验收阶段的临时 Agent（Role=GrillReviewerRole），从父 agent 克隆。子 agent 通过 `SubmitReport` 提交成功类汇报后，委托后端拦截并触发验收者创建。验收者审查子 agent 提交的汇报全文（review-input）+ 完成产物：对照[需求文档](#需求文档requirement-doc)（grill 对齐阶段产出）检查验收标准、验证汇报真实性、对实现做代码 review。三层审查通过则调 `AcceptAndReport`（无参）原样确认子 agent 的汇报，不通过则调 `RejectWithFeedback` 返回反馈。验收者驱动验收循环（与对齐阶段子 agent 驱动形成控制方向反转）。**每次拦截独立克隆新验收者（从父 agent 深拷贝状态，无上一轮验收上下文），驳回（`RejectWithFeedback`）、验收确认（`AcceptAndReport`）或超时后均销毁，不复用**。不归档（临时 Agent，崩溃即丢失）。
 _Avoid_: 临时父（此名专指对齐阶段的 GrillAnswererRole 克隆体）、验收agent（泛义）、审查者（偏向静态代码审查，不体现"对照需求文档验收"）
+
+**管理者验收者（Manager Reviewer，Role=ManagerReviewerRole）**（**已删除，2026-08-24 由 [DelegationReviewerRole](#主-agent-间委托的-grillmain-agent-grill) 取代**）：
+[管理者](../../Ams/src/CONTEXT-delegation.md) grill **异步验收**阶段的临时 Agent，从[规划者](../../Ams/src/CONTEXT-delegation.md)克隆。与[验收者Agent](#验收者agentgrill-reviewer-agent)（标准阻塞验收，Role=GrillReviewerRole）的区别：验收对象是[管理者](../../Ams/src/CONTEXT-delegation.md)（非执行者子 agent），且为异步——管理者 `SubmitReport` 立即返回 `{"review":"pending","submitted":true}` 不阻塞，验收者独立完成审查后：确认调 `AcceptManagerReport`（原样确认 + 注入规划者，管理者不终止），驳回调 `RejectManagerFeedback`（反馈异步注入管理者）。两者均无配对信号（不 await）。Role 独立于 GrillReviewerRole（后者 prompt 指向阻塞式 `AcceptAndReport`/`RejectWithFeedback`、依赖 ReviewSignal 配对），避免验收者误调阻塞式工具致验收永远无法完成（2026-08-23 修复）。不归档、不复用（每次汇报拦截独立克隆）。
+_Avoid_: 验收者Agent（标准阻塞验收，调 AcceptAndReport/RejectWithFeedback）
+
+**主 agent 间委托的 grill（Main-Agent Grill）**：
+[主 agent 间委托](../CONTEXT-delegation.md)启用 grill 时的三段编排（2026-08-24 裁定模型乙）：**对齐** = 接收方主 agent **本体以自身角色**提问（不切 Role，对齐指令注入 + AskQuestion 条件可见），[临时父Agent](#临时父agenttemp-parent-agent)（委托者克隆）被问写需求文档；**验收**（异步）= 接收方 SubmitReport 立即返回 pending 不阻塞，委托者克隆质询、[受审汇报者](#受审汇报者defending-reporter)（汇报者克隆）在场答辩，验收方调确认/驳回工具退出（重做上限沿用 MaxReviewRounds=5）后销毁双方克隆。参考子 agent grill（GrillBackendSystem）与管理者 grill（ManagerGrillModule，已删除）既有实现。
+_Avoid_: 管理者 grill（旧模型，验收无被审方在场）、子 agent grill（对齐方以 GrillAlignerRole 启动切 Role 的形态）
+
+**受审汇报者（Defending Reporter）**：
+主 agent 间委托的 grill **验收阶段**的汇报者克隆（2026-08-24 裁定）：目标主 agent 提交汇报时从其克隆（状态冻结），在场接受验收方（委托者克隆）质询--答辩/澄清汇报内容，验收结束销毁。与[验收者Agent](#验收者agentgrill-reviewer-agent)（独立审查、无被审方在场）的区别：被审方在场、有答辩交互。
+_Avoid_: 验收者（方向相反--验收者是委托者克隆）、答辩 agent
 
 **GrillReviewerRole**：
 grill 模式验收阶段临时 Agent 的 Role。只读 Basic + 标准文件工具（读取需求文档/产物）+ `GetDelegationSchema`（读取委托 Schema）+ `AcceptAndReport`（通过并提交汇报）+ `RejectWithFeedback`（驳回反馈）。不含业务执行工具、不可发起委托。镜像 GrillAnswererRole 结构，差异在工具集和 PromptText。
@@ -73,7 +89,7 @@ grill 验收阶段的阻塞信号协议（与对齐阶段 AskQuestion/AnswerComp
 _Avoid_: AskQuestion/AnswerComplete 阻塞信号模式（对齐阶段专用）
 
 **MaxReviewRounds**：
-验收轮次门控常量（`GrillDelegationModule.MaxReviewRounds=5`），与对齐阶段 `MaxGrillRounds=20` 并列。每次汇报拦截（`GrillBackendSystem.TryInterceptReportAsync`）递增 `ReviewRoundCount`，超过上限时直接经子 agent DelegationModule 定位父侧后端模块提交 Failure 汇报（标注"验收未通过，达到最大轮次"），不创建验收者。`ReviewRoundCount` 归档持久化。
+验收轮次门控常量（`GrillDelegationModule.MaxReviewRounds=5`），与对齐阶段 `MaxGrillRounds=20` 并列。每次汇报拦截（`GrillBackendSystem.TryInterceptReportAsync`）递增 `ReviewRoundCount`，超过上限时直接经子 agent DelegationModule 定位父侧后端模块提交 Failure 汇报（标注"验收未通过，达到最大轮次"），不创建验收者。`ReviewRoundCount` 归档持久化。**读档唤醒重置（2026-08-21）**：`LoadAgentArchive` 唤醒（`ReactivateAsync`）时经 `GrillDelegationModule.ResetRoundCounters()` 将 `ReviewRoundCount` 与 `GrillRoundCount` 均归零（唤醒 = 重新执行 = 轮次重计），`Phase` 保持读档恢复值不动；崩溃读档恢复（`RestoreAsync`）不重置（续跑保留轮次）。
 
 ## 存储体系
 
@@ -82,7 +98,7 @@ _Avoid_: AskQuestion/AnswerComplete 阻塞信号模式（对齐阶段专用）
 _Avoid_: DocManagerModule（替代者，文件系统管理非数据库）
 
 **CONTEXT文件（CONTEXT File）**：
-grill 模式下术语/决策的持久化文件，自由 markdown 格式（照抄 grill-with-docs skill 的 `CONTEXT.md` 格式）。**项目级共享**--存放于[项目级 CONTEXT 目录](#context目录context-directory)下的领域子目录中，不与任何 agent 绑定。**读取使用标准文件工具**（`OpenFileWindow` 等），**编辑使用 [CONTEXT 包装工具](#context-包装工具context-wrapper-tool)**（`WriteContextEntry`/`DeleteContextEntry`，限制路径到 `.ams/context/`）。文件按术语分节（`**术语**：定义 / _Avoid_: ...`），格式遵循 grill-with-docs skill 的 CONTEXT-FORMAT.md。
+grill 模式下术语/决策的持久化文件，自由 markdown 格式（照抄 grill-with-docs skill 的 `CONTEXT.md` 格式）。**项目级共享**--存放于[项目级 CONTEXT 目录](#context目录context-directory)下的领域子目录中，不与任何 agent 绑定。**读取使用标准文件工具**（`OpenFileWindow` 等），**编辑使用 [CONTEXT 包装工具](#context-包装工具context-wrapper-tool)**（`WriteContext`/`AppendContext`/`ReplaceInContext` 等文件级工具，限制路径到 `.ams/context/`）。文件按术语分节（`**术语**：定义 / _Avoid_: ...`），格式遵循 grill-with-docs skill 的 CONTEXT-FORMAT.md。
 _Avoid_: TKB CONTEXT 条目（旧名）、结构化条目、"父写子读"模式、默认继承、标准文件工具直接编辑（编辑须走包装工具）
 
 **CONTEXT术语节（CONTEXT Term Section）**：
@@ -90,7 +106,7 @@ CONTEXT.md 中的单个术语定义块（`**术语名**：定义 / _Avoid_: ...`
 _Avoid_: 字段、键值对、需求文档摘要（CONTEXT 非文档缓存）、详细决策记录（应入需求/实现文档）、实现流程步骤（应入需求/实现文档）、技术细节（应入需求/实现文档）
 
 **CONTEXT目录（CONTEXT Directory）**：
-grill 模式下的项目级 CONTEXT 文件根目录，**扁平化组织**（不再与 agent 树同构）。物理路径为 `{workspaceRoot}/.ams/context/`（与 TKB 数据库 `.ams/tkb/` 平行，由 `OrangeApp.CreateMainAgent` 创建）。目录结构：① `CONTEXT-MAP.md`--[项目级 CONTEXT-MAP](#context-map) 索引所有领域 CONTEXT ② 多个领域子目录（目录名 = 领域标题，如 `grill-mode/`、`delegation-system/`），每个子目录内一个 `CONTEXT.md`。领域子目录由 agent 通过标准文件工具自行创建（提示词引导），不由系统预创建。**与归档解耦**：CONTEXT 文件常驻磁盘，不随 agent 归档/读档。**无 per-agent 路径**：不再有 `KBConnectorModule.ContextDirectoryPath`（已移除），agent 通过 `{workspaceRoot}/.ams/context/` 直接访问。
+grill 模式下的项目级 CONTEXT 文件根目录，**扁平化组织**（不再与 agent 树同构）。物理路径为 `{workspaceRoot}/.ams/context/`（由 `OrangeApp.CreateMainAgent` 创建；TKB 数据库 `.ams/tkb/` 已随 TKB 存储移除）。目录结构：① `CONTEXT-MAP.md`--[项目级 CONTEXT-MAP](#context-map) 索引所有领域 CONTEXT ② 多个领域子目录（目录名 = 领域标题，如 `grill-mode/`、`delegation-system/`），每个子目录内一个 `CONTEXT.md`。领域子目录由 agent 通过标准文件工具自行创建（提示词引导），不由系统预创建。**与归档解耦**：CONTEXT 文件常驻磁盘，不随 agent 归档/读档。**无 per-agent 路径**：不再有 `KBConnectorModule.ContextDirectoryPath`（已移除），agent 通过 `{workspaceRoot}/.ams/context/` 直接访问。
 _Avoid_: 工作目录、agent 工作空间、CONTEXT 归档（已解耦，不归档）
 
 **CONTEXT-MAP**：
@@ -118,7 +134,7 @@ _Avoid_: 条目级 upsert/delete 工具（旧设计，已改为文件级）、�
 原 per-agent 模型下的 `RoleDefinition.AllowContextWrite` 属性，控制 Role 是否有写入 CONTEXT.md 的权限。项目级模型下不再需要--[CONTEXT 包装工具](#context-包装工具context-wrapper-tool) 自带路径限制，取代写权限属性。
 
 **双轨写入制（Dual-Track Write）**：
-CONTEXT 走**项目级文件 + [包装工具](#context-包装工具context-wrapper-tool) + 提示词软限制**--agent 通过 `WriteContext`/`AppendContext`/`ReplaceInContext`/`WriteContextMap`/`AppendContextMap`/`ReplaceInContextMap` 编辑 `.ams/context/` 下的领域 CONTEXT.md 和 CONTEXT-MAP.md（工具限制路径），提示词指导 agent 何时读取 CONTEXT-MAP、何时创建/更新领域 CONTEXT；需求/实现文档走委托绑定写入授权（当前处理该委托 grill 询问的临时 agent 可写该委托绑定的文档，TKB SQLite 存储）。两套写入规则正交。grill 对齐阶段：子 agent（GrillAlignerRole）和临时父（GrillAnswererRole）均通过包装工具编辑领域 CONTEXT；临时父同时改实现文档（= 子的需求文档）。
+CONTEXT 走**项目级文件 + [包装工具](#context-包装工具context-wrapper-tool) + 提示词软限制**--agent 通过 `WriteContext`/`AppendContext`/`ReplaceInContext`/`WriteContextMap`/`AppendContextMap`/`ReplaceInContextMap` 编辑 `.ams/context/` 下的领域 CONTEXT.md 和 CONTEXT-MAP.md（工具限制路径），提示词指导 agent 何时读取 CONTEXT-MAP、何时创建/更新领域 CONTEXT；需求/实现文档走委托绑定写入授权（当前处理该委托 grill 询问的临时 agent 可写该委托绑定的文档，经 [DocManagerModule](#docmanagermodule) 文件系统存储）。两套写入规则正交。grill 对齐阶段：子 agent（GrillAlignerRole）和临时父（GrillAnswererRole）均通过包装工具编辑领域 CONTEXT；临时父同时改实现文档（= 子的需求文档）。
 _Avoid_: 改父的 CONTEXT（项目级模型下无 per-agent 归属）、标准文件工具直接编辑 CONTEXT（编辑须走包装工具）
 
 **任务一致性（Task Consistency）**：
@@ -193,8 +209,12 @@ _Avoid_: 给选项（double-grill skill 模式，AMS 不用）、多选题式提
 _Avoid_: DocManagerModule（替代者，文件系统管理+位置提示注入，非 SQLite 连接器）
 
 **DocManagerModule**：
-grill 模式下所有 grill agent 持有的普通模块 + `IContextContributor(140)`，管理需求/实现文档的文件系统存储与注册表，注入文档位置提示（而非全文）。主 agent 持有"管理"职责（根目录创建 `.ams-docs/{mainAgentId}/`、注册表 `registry.md`+`registry.json` 初始化），子 agent/临时父持有"注入"职责（位置提示）。文档目录镜像 agent 树（子目录放在父目录里），目录名用 agent ID，文件名固定 `需求文档.md`。标题惰性同步：Build() 时读取文档首行（`# 标题`），更新注册表。3 个工厂方法：`CreateForMainAgent`/`CreateForChildAgent`/`CreateForTempParent`。替代原 [KB 连接器](#kb-连接器kbconnectormodule已移除) + [TKB Store](#任务知识库统一存储tkb-store已移除) + TaskKBRefModule（2026-07-27 重构）。
+grill 模式下所有 grill agent 持有的普通模块 + `IContextContributor(140)`，管理需求/实现文档的文件系统存储与注册表，注入文档位置提示（而非全文）。主 agent 持有"管理"职责（根目录创建 `.ams-docs/{mainAgentId}/`、注册表 `registry.md`+`registry.json` 初始化），子 agent/临时父持有"注入"职责（位置提示）。文档目录镜像 agent 树（子目录放在父目录里），目录名用 agent ID，文件名固定 `需求文档.md`。标题同步：主 agent Build() 时递归扫描后代目录、同步标题 + 补注册缺失条目 + [未撰写](#未撰写占位标题unwritten-placeholder-title)空壳自愈（2026-08-16 裁定，原"标题惰性同步仅自身 Build()"改为主 agent 递归自愈）；子 agent/临时父仅同步自身。3 个工厂方法：`CreateForMainAgent`/`CreateForChildAgent`/`CreateForTempParent`。替代原 [KB 连接器](#kb-连接器kbconnectormodule已移除) + [TKB Store](#任务知识库统一存储tkb-store已移除) + TaskKBRefModule（2026-07-27 重构）。
 _Avoid_: KBConnectorModule（已移除的前身，SQLite 连接器）、TaskKBStore（已移除的 SQLite 存储）
+
+**未撰写（占位标题）（Unwritten Placeholder Title）**：
+子 agent 创建时需求文档尚未撰写，文档首行 `# 未撰写`、注册表标题"未撰写"的占位状态（2026-08-16 裁定，原"待定"改称，语义更精确：agent 从未写文档）。**空壳文档** = 内容仅含占位标题（`# 未撰写` 或旧 `# 待定`）的[需求文档](#需求文档requirement-doc)。主 agent 递归扫描时识别空壳文档，保持标题"未撰写"并将旧 `# 待定` 首行改写为 `# 未撰写`。**不是有效标题**--`Build()` 注入位置提示时对"未撰写"不显示标题（与原"待定"隐藏逻辑一致）。
+_Avoid_: 待定（旧名，歧义：暗示将来会确定，而实际是"从未撰写"）
 
 **CONTEXT 提示词模块（ContextPromptModule）**：
 储存所有 CONTEXT 相关提示词的普通模块 + `IContextContributor`，防止污染不使用 CONTEXT 的功能。注入内容包含：① CONTEXT-MAP 位置与读取方式（标准文件工具）② 领域 CONTEXT 选取纪律（读 MAP -> 判相关性 -> 读相关 CONTEXT）③ CONTEXT.md 编辑方式（6 个[包装工具](#context-包装工具context-wrapper-tool)）④ CONTEXT.md 格式规范（照抄 grill-with-docs skill 的 CONTEXT-FORMAT.md：术语分节、_Avoid_ 标记、定义精炼、只含项目特有术语）⑤ CONTEXT-MAP 格式（`## Contexts` 列表）⑥ 规划阶段特例（PlannerPlanningRole 维护 CONTEXT-MAP 作为规划的一部分，允许先写领域标题后续填充）。**注册条件**：agent 的 Role 白名单包含 CONTEXT 工具时注册（不限于 grill 模式--ProjectPlanner 的各阶段 Role 也有 CONTEXT 工具，同样需注入提示词）。不使用 CONTEXT 工具的 Role（如 GeneralBusinessRole）不注册，提示词不出现。

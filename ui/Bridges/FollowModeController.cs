@@ -37,7 +37,7 @@ public sealed class FollowModeController : IDisposable
             ExecuteOnUi(() => Select(FollowTargetResolver.DiveDeepest(_mainAgent)));
     }
 
-    /// <summary>委托发起（R3）：选中刚就绪的子 agent 并递归下钻。</summary>
+    /// <summary>委托发起（R3）：选中刚就绪的子 agent 并递归下钻。R9/S8：限定当前 AT（后台 AT 委托事件不跳转）。</summary>
     private void OnDelegationStarted(Guid parentAgentId, Guid childAgentId)
     {
         if (!_isEnabled || _disposed)
@@ -45,10 +45,12 @@ public sealed class FollowModeController : IDisposable
         var child = AgentRegistry.Get(childAgentId);
         if (child is null || child.IsDestroyed)
             return;
+        if (!IsOwnAt(child))
+            return;
         ExecuteOnUi(() => Select(FollowTargetResolver.DiveDeepest(child)));
     }
 
-    /// <summary>汇报提交（R4）：基于汇报的子 agent 的父重选（上浮/平移）再下钻。</summary>
+    /// <summary>汇报提交（R4）：基于汇报的子 agent 的父重选（上浮/平移）再下钻。R9/S8：限定当前 AT。</summary>
     private void OnReportSubmitted(Guid parentAgentId, Guid childAgentId)
     {
         if (!_isEnabled || _disposed)
@@ -56,8 +58,14 @@ public sealed class FollowModeController : IDisposable
         var parent = AgentRegistry.Get(parentAgentId);
         if (parent is null)
             return;
+        if (!IsOwnAt(parent))
+            return;
         ExecuteOnUi(() => Select(FollowTargetResolver.ResolveAfterReport(parent, childAgentId)));
     }
+
+    /// <summary>判定 agent 是否属于本控制器的 AT（其 AT 主 agent 为当前绑定主 agent）。</summary>
+    private bool IsOwnAt(Agent agent)
+        => agent.AgentTask?.MainAgent?.Id == _mainAgent.Id;
 
     /// <summary>树选中链路：展开祖先链 + 选中节点（触发完整选中链路）。</summary>
     private void Select(Agent target)

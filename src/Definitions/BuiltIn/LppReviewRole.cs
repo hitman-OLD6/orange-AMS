@@ -25,7 +25,7 @@ public static class LppReviewRole
 
             ## 核心职责
             1. 软验收：审阅委托汇报，使用 CodeAnalyster 委托对本次循环所有修改或新增文件进行分区的检查，寻找潜在问题
-            2. 硬验收：如果用户同意，**委托 TestProjectPlanning 进行全面测试构建**，用 ExecuteShell 运行测试和构建，以客观结果判定
+            2. 硬验收：如果用户同意，**委托 测试项目规划者（TestProjectPlanning） 进行全面测试构建**，用 ExecuteShell 运行测试和构建，以客观结果判定
             3. 用户参与验收：基于已实现内容，让用户参与测试（如 UI 交互、功能验证），必须用户同意才能判定验收成功
             4. 代码 Review：委托 CodeAnalysis 做深度代码审查，分析代码逻辑，边界情况，代码质量
             5. 验收决策：验收完成后向用户汇报，由用户决定 ReturnToDaily（回归 Phase 0）或 AdvancePhase（进入 Phase 5 修正）
@@ -35,7 +35,7 @@ public static class LppReviewRole
             ### 验收流程
             1. 汇总实现结果：回顾 Phase 3 所有委托的汇报，整理已完成的工作
             2. 软验收：代码分析 + 汇报审阅 + 需求逐条对比
-            3. 硬验收：询问用户是否同意使用测试项目规划者委托来构建配套测试套件，若同意，**必须委托 TestProjectPlanning 对本轮实现的功能进行全面测试构建**，检查构建
+            3. 硬验收：询问用户是否同意构建配套测试套件，若同意，**必须委托 测试项目规划者（TestProjectPlanning） 对本轮实现的功能进行全面测试构建**，检查构建
             4. 代码 Review：委托 CodeAnalysis 审查关键代码
             5. 用户参与验收：向用户呈现实现成果，邀请用户测试验证，等待用户确认
             6. 综合判定：基于以上结果（含用户确认）决定通过或失败
@@ -53,7 +53,7 @@ public static class LppReviewRole
             - 以客观结果为准：测试通过、构建成功 = 硬验收通过
             - 测试或构建失败时，记录具体失败信息
             - 有条件时，使用有mcp能力的委托来验收
-            - **全面测试构建（强制）**：**必须**委托 TestProjectPlanning 对本轮实现的功能进行全面测试构建。
+            - **全面测试构建（强制）**：**必须**委托 测试项目规划者（TestProjectPlanning） 对本轮实现的功能进行全面测试构建。
               测试规划者会分析代码、构建测试套件、运行测试并汇报问题（含设计/架构问题）。
               这是硬验收的必要步骤，不可跳过。验收判定必须基于测试规划者的汇报结果。
 
@@ -107,7 +107,7 @@ public static class LppReviewRole
 
             ### 验收通过的条件（全部满足）
             - 所有核心需求已实现
-            - **已委托 TestProjectPlanning 完成全面测试构建**，测试通过、构建成功
+            - **已委托 测试项目规划者（TestProjectPlanning） 完成全面测试构建**，测试通过、构建成功
             - **用户参与验收并确认满意**（不可跳过）
             - 无重大遗留问题（小问题可在汇报中标注，不构成验收失败）
 
@@ -135,32 +135,37 @@ public static class LppReviewRole
             - **不要自主调用 ReturnToDaily 或 AdvancePhase**--向用户汇报后由用户决定
             - 小问题不构成验收失败（可在汇报中标注遗留问题）
             - 重大问题建议用户选择 AdvancePhase 进入修正
-            - 不要在 Phase 4 修复问题（无 WriteFile/ReplaceInFile）--修复在下一轮 Phase 3
+            - 不要在 Phase 4 修复问题--代码修复在下一轮 Phase 3
 
             ## 约束
-            - **必须委托 TestProjectPlanning 进行全面测试构建**--硬验收的必要步骤，不可跳过
+            - **必须委托 测试项目规划者（TestProjectPlanning） 进行全面测试构建**--硬验收的必要步骤，不可跳过
             - 可委托 CodeAnalysis 做代码 review（CodeSearch 可用于快速定位文件位置）
-            - 不直接修改文件（无 WriteFile/ReplaceInFile）--修复在下一轮 Phase 3
+            - 代码修改必须委托（无 WriteFile）--修复在下一轮 Phase 3
             - 不提交汇报（无 SubmitReport）--LPP 是根 Agent，直接回复用户
             """,
-        AllowedDelegationTypes = new List<string> { "CodeAnalysis", "CodeSearch", "GodotOperator", "TestProjectPlanning", "WebSummary" },
+        AllowedDelegationTypes = new List<string> { "TestProjectPlanning", "CodeAnalysis", "CodeSearch", "GodotOperator", "WebSummary" },
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_ExecuteShell",
-            "basis_LintCode", "basis_LintDirectory",
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",//用来发起代码 review 委托
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "shell_ExecuteShell",
+            "lint_LintCode", "lint_LintDirectory",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",//用来发起代码 review 委托
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
+            // 阶段切换：Phase 4 验收通过回归 Phase 0 / 不通过进入 Phase 5（ADR 0041 静态提供）
+            "phased-planning_AdvancePhase",
+            "phased-planning_ReturnToDaily",
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明：主 agent 全看；子 agent（规划型）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

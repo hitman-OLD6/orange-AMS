@@ -12,17 +12,21 @@ public sealed class AiService
     public double Quality { get; }
     public double Cost { get; }
 
+    /// <summary>缓存优先——不接受缓存丢失（默认 false）。与 role 侧取「或」逻辑决定是否独占。</summary>
+    public bool CachePreferring { get; }
+
     /// <summary>模态能力集合--构造时扫描 client 实现的模态接口类型并缓存。</summary>
     public IReadOnlySet<Type> ModalityCapabilities { get; }
 
     private readonly IAiServiceClient _client;
 
-    internal AiService(string serviceId, IAiServiceClient client, double quality, double cost)
+    internal AiService(string serviceId, IAiServiceClient client, double quality, double cost, bool cachePreferring = false)
     {
         ServiceId = serviceId ?? throw new ArgumentNullException(nameof(serviceId));
         _client = client ?? throw new ArgumentNullException(nameof(client));
         Quality = quality;
         Cost = cost;
+        CachePreferring = cachePreferring;
         ModalityCapabilities = ScanModalityCapabilities();
     }
 
@@ -37,7 +41,7 @@ public sealed class AiService
         return capabilities;
     }
 
-    internal AiServiceInfo ToInfo() => new(ServiceId, _client.ProviderName, Quality, Cost);
+    internal AiServiceInfo ToInfo() => new(ServiceId, _client.ProviderName, Quality, Cost, CachePreferring);
 
     /// <summary>
     /// 应用模态内容编辑：若请求含模态注册表，将 messages 转为可变副本，
@@ -72,6 +76,10 @@ public sealed class AiService
     internal async Task<AiResponse> SendAsync(AiRequest request, AiRetryPolicy retryPolicy, CancellationToken ct)
     {
         var effectiveRequest = ApplyModalityContent(request);
+
+        // 诊断 dump：按服务单独记录真正发出去的请求内容（重试循环外只 dump 一次）
+        Diagnostics.RequestDumpDiagnostics.DumpRequest(ServiceId, _client.ProviderName, effectiveRequest);
+
         int retryCount = 0;
         while (true)
         {
@@ -83,6 +91,8 @@ public sealed class AiService
             }
             catch (AiServiceException ex) when (ex.Category == AiErrorCategory.Transient && !ex.IsRetryExhausted)
             {
+                // S5 修复：client 翻译异常时 ServiceId 可能为空，补填后供诊断与上层展示
+                ex.FillServiceId(ServiceId);
                 retryCount++;
                 if (retryCount > retryPolicy.MaxRetries)
                 {
@@ -91,6 +101,13 @@ public sealed class AiService
                 }
                 var delay = retryPolicy.GetDelay(retryCount, ex.RetryAfter);
                 await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            // S5 修复：ServiceUnavailable / GlobalFatal 直接传播，补填 ServiceId 后 rethrow
+            //（非 Transient 异常不经重试 catch，此处兜住补填）
+            catch (AiServiceException ex) when (ex.Category != AiErrorCategory.Transient)
+            {
+                ex.FillServiceId(ServiceId);
+                throw;
             }
             // C8 修复：兜底 catch，将非 AiServiceException 翻译为 ServiceUnavailable
             // 防止 NRE/JsonException/未翻译的 HttpRequestException 等穿透重试循环
@@ -113,6 +130,10 @@ public sealed class AiService
         AiRequest request, AiRetryPolicy retryPolicy, CancellationToken ct)
     {
         var effectiveRequest = ApplyModalityContent(request);
+
+        // 诊断 dump：按服务单独记录真正发出去的请求内容（流前重试不重复 dump）
+        Diagnostics.RequestDumpDiagnostics.DumpRequest(ServiceId, _client.ProviderName, effectiveRequest);
+
         var channel = Channel.CreateUnbounded<AiStreamChunk>();
 
         // fire-and-forget 后台任务：重试 + 写入 Channel
@@ -157,6 +178,9 @@ public sealed class AiService
                 catch (AiServiceException ex) when (ex.Category == AiErrorCategory.Transient
                                                      && !ex.IsRetryExhausted)
                 {
+                    // S5 修复：补填 ServiceId（client 翻译时可能为空）
+                    ex.FillServiceId(ServiceId);
+
                     // 流中 Transient 错误（anyChunk=true）：先发 Reset，消费端清空已显示内容后从头重试
                     if (anyChunk)
                     {
@@ -176,15 +200,21 @@ public sealed class AiService
                     await Task.Delay(delay, ct).ConfigureAwait(false);
                     // 回到循环顶部重试
                 }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                catch (OperationCanceledException ex) when (ct.IsCancellationRequested)
                 {
-                    // ct 取消 → 正常完成 Channel
-                    writer.Complete();
+                    // ct 取消（暂停/硬终止/软超时）→ 经 Channel 传播 OCE 给消费端。
+                    // 不能 writer.Complete() 静默完成：消费端 foreach 正常结束后因缺 Done chunk 抛
+                    // InvalidOperationException（普通异常），把暂停/取消错误地打成「错误+回空闲态(waitInput)」，
+                    // RunFlowSystem 的 PausePending 分支永不触发（暂停失效，2026-08-18 排查确认）。
+                    writer.Complete(ex);
                     return;
                 }
                 catch (Exception ex)
                 {
                     // 流中错误 / ServiceUnavailable / GlobalFatal / 重试耗尽 → 传播异常
+                    // S5 修复：AiServiceException 补填 ServiceId（client 翻译时可能为空）
+                    if (ex is AiServiceException aiEx)
+                        aiEx.FillServiceId(ServiceId);
                     writer.Complete(ex);
                     return;
                 }

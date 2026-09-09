@@ -1,5 +1,6 @@
 namespace Orange.Ams;
 
+using Orange.Ams.Handles;
 using Orange.Ams.Serialization;
 
 /// <summary>
@@ -7,6 +8,7 @@ using Orange.Ams.Serialization;
 /// 核心模块（6个）：Config/Role/Instruction/ContextManager/Conversation/AgentFlow
 /// 框架模块（4个）：AiService/ToolRegistry/DelegationHandler/Archive
 /// AgentFlow 排最后，确保其 CreateSystems 时其他模块的 System 都已创建。
+/// （HandleManagerModule 已删除——句柄管理迁移到 AgentTask，I7）
 /// </summary>
 public sealed class AgentOptions
 {

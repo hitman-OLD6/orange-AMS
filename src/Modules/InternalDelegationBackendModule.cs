@@ -1,3 +1,4 @@
+using Orange.Ams.Modules;
 using Orange.Ams.Serialization;
 using Orange.Ams.Systems;
 
@@ -6,7 +7,7 @@ namespace Orange.Ams;
 /// <summary>
 /// 内部委托后端模块--GrillDisabledBackendModule 子类，同一 agent 内切换 role 执行委托。
 /// 特有字段：TargetRoleId（目标 RoleId）+ OriginRoleId（原 RoleId）+ ReportTcs（汇报完成信号）+ IsActive（执行中标记）。
-/// 不创建子 Agent，通过 RoleSwitchSignal 在同一 Agent 内切换 Role。
+/// 不创建子 Agent，在同一 Agent 内切换 Role。
 /// 汇报经 SubmitReport 工具写入 + 触发 ReportTcs，ExecuteAsync await 后归还控制权。
 /// </summary>
 public sealed class InternalDelegationBackendModule : GrillDisabledBackendModule
@@ -44,6 +45,44 @@ public sealed class InternalDelegationBackendModule : GrillDisabledBackendModule
     public override IEnumerable<ISystem> CreateSystems(Agent owner)
     {
         yield return new InternalDelegationBackendSystem(this, owner);
+    }
+
+    /// <summary>
+    /// 内部委托汇报归属生成委托的原 role（OriginRoleId），使切回原 role 后汇报可见。
+    /// OriginRoleId 未设置时回退基类默认（当前 role）。
+    /// </summary>
+    protected override string? ResolveReportOwnerRoleId()
+        => !string.IsNullOrEmpty(OriginRoleId) ? OriginRoleId : base.ResolveReportOwnerRoleId();
+
+    /// <summary>
+    /// 失败收尾（IQ6，思考截断续写不收敛降级报错时由 RunFlowSystem 调用）——
+    /// 与 SubmitReport 参数解析失败分支（DelegationTools.RecoverSubmitReportParseError）同构：
+    /// WriteReport(Failure) + 切回原 role + ReportTcs 完成 + 注销 ContextManagerRole handler。
+    /// 幂等：非活跃或已汇报时跳过（避免重复收尾）。
+    /// </summary>
+    public void FailActive(string reason)
+    {
+        if (!IsActive || HasReport)
+            return;
+        IsActive = false;
+
+        var errorJson = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            error = reason,
+            summary = "内部委托失败（思考截断续写不收敛）"
+        });
+
+        WriteReport("Failure", errorJson);
+
+        // 切回原 role（R9：role 切换是同步副作用）
+        if (!string.IsNullOrEmpty(OriginRoleId))
+            Owner?.Role?.RoleSwitchSystem?.SwitchRole(OriginRoleId);
+
+        ReportTcs.TrySetResult(new Report("Failure", errorJson));
+
+        // 上下文维护委托：注销 ContextManagerRole role handler，恢复默认可见性
+        if (Owner?.GetModule<CompressionModule>() is not null)
+            Owner.GetModule<RecordPostProcessModule>()?.UnregisterRoleHandler("ContextManagerRole");
     }
 
     // ═══════════════════════════════════════════

@@ -5,9 +5,54 @@
         Width="1100" Height="700"
         WindowStartupLocation="CenterScreen">
 
+    <Window.Resources>
+        <!-- agent 树节点模板 -->
+        <TreeDataTemplate x:Key="AgentNodeTemplate" ItemsSource="{Binding Children}">
+            <Grid ColumnDefinitions="Auto,Auto,*">
+                <Button Grid.Column="0" Classes="agent-pause-btn"
+                        IsHitTestVisible="{Binding CanPauseInteract}"
+                        Click="AgentPauseButton_Click"
+                        PointerEntered="AgentPauseButton_PointerEntered"
+                        PointerExited="AgentPauseButton_PointerExited">
+                    <Grid>
+                        <Border Classes="status-dot"
+                                Classes.active="{Binding IsActive}"
+                                Classes.waiting-handles="{Binding IsWaitingHandles}"
+                                Classes.idle="{Binding IsIdle}"
+                                Classes.archived-interrupted="{Binding IsArchivedInterrupted}"
+                                Classes.archived-reported="{Binding IsArchivedReported}"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                IsVisible="{Binding ShowStatusDot}" />
+                        <StackPanel Orientation="Horizontal"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    IsVisible="{Binding ShowPauseGlyph}">
+                            <Border Classes="pause-bar" />
+                            <Border Classes="pause-bar" Margin="4,0,0,0" />
+                        </StackPanel>
+                        <TextBlock Classes="resume-glyph" Text="▶" IsVisible="{Binding ShowResumeGlyph}" />
+                    </Grid>
+                </Button>
+                <Button Grid.Column="1" Classes="interrupt-btn" Classes.visible="{Binding CanStop}"
+                        IsHitTestVisible="{Binding CanStop}"
+                        Click="InterruptButton_Click"
+                        Margin="2,0,0,0">
+                    <TextBlock Classes="interrupt-icon" Text="■" FontSize="{DynamicResource FontSizeSmall}"
+                               VerticalAlignment="Center"
+                               HorizontalAlignment="Center"/>
+                </Button>
+                <TextBlock Grid.Column="2" Text="{Binding DisplayName}" Margin="4,0,0,0"
+                           Classes.idle="{Binding IsIdle}"
+                           Classes.archived-interrupted="{Binding IsArchivedInterrupted}"
+                           Classes.archived-reported="{Binding IsArchivedReported}" />
+            </Grid>
+        </TreeDataTemplate>
+    </Window.Resources>
+
     <DockPanel>
 
-        <!-- ═══ 顶层菜单栏（三态均可见） ═══ -->
+        <!-- ═══ 顶层菜单栏 ═══ -->
         <Menu DockPanel.Dock="Top" Classes="menubar">
             <MenuItem Header="资产">
                 <MenuItem Header="重新加载资产" Click="ReloadAssets_Click" />
@@ -23,341 +68,424 @@
                           IsChecked="{Binding IsFollowModeEnabled}"
                           IsEnabled="{Binding IsConversationView}" />
             </MenuItem>
+            <!-- 配置菜单 -->
+            <MenuItem Header="配置">
+                <MenuItem Header="重新加载配置" IsEnabled="{Binding IsNewTaskPanelView}" Click="ReloadConfig_Click" />
+                <MenuItem Header="重新加载 AI 服务" Click="ReloadAiServices_Click" />
+                <Separator />
+                <MenuItem Header="编辑配置..." IsEnabled="{Binding IsNewTaskPanelView}" Click="EditConfig_Click" />
+                <MenuItem Header="编辑 AI 服务配置..." Click="EditAiServices_Click" />
+            </MenuItem>
+            <!-- 退出菜单（R8：常驻四条目——单 AT 两档作用于选中 AT、未选时条目级禁用；全局两档恒可用） -->
+            <MenuItem Header="退出">
+                <MenuItem Header="立即退出" IsEnabled="{Binding IsConversationView}" Click="GlobalStop_Click" />
+                <MenuItem Header="完成当前任务后退出" IsEnabled="{Binding IsConversationView}" Click="GlobalPrestop_Click" />
+                <Separator />
+                <MenuItem Header="立即退出全部" Click="GlobalStopAll_Click" />
+                <MenuItem Header="完成全部任务后退出" Click="GlobalPrestopAll_Click" />
+            </MenuItem>
         </Menu>
 
-        <!-- ═══ 主界面（归档列表 + 新建按钮 + Orange 标题） ═══ -->
-        <Border IsVisible="{Binding IsHomeView}" Background="{DynamicResource SystemRegionBrush}">
-            <DockPanel>
-                <!-- 风格化 Orange 标题 -->
-                <StackPanel DockPanel.Dock="Top" HorizontalAlignment="Center" Margin="0,32,0,16">
-                    <TextBlock Text="Orange" FontSize="42" FontWeight="Bold" HorizontalAlignment="Center"
-                               Foreground="{DynamicResource OrangeBrush}" />
-                    <TextBlock Text="Agent Module System" FontSize="14" Foreground="{DynamicResource TextSecondaryBrush}"
-                               HorizontalAlignment="Center" Margin="0,4,0,0" />
-                </StackPanel>
+        <!-- ═══ 主内容区：左栏 + 中右 ═══ -->
+        <Grid ColumnDefinitions="280, Auto, *">
 
-                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Top" MaxWidth="640" Spacing="16" Margin="24,0,0,32">
+            <!-- ══════════ 左栏（AT 栏 ↔ agent 树 互斥，Opacity 过渡） ══════════ -->
+            <Grid Grid.Column="0">
 
-                        <!-- 状态消息（如"已保存，存档 ID: xxx"） -->
-                        <Border IsVisible="{Binding HomeStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
-                                Background="{DynamicResource SurfaceHoverBrush}"
-                                BorderBrush="{DynamicResource BrandPrimaryBrush}"
-                                BorderThickness="0,0,0,2" CornerRadius="6" Padding="16,10" Margin="0,4">
-                            <TextBlock Text="{Binding HomeStatusMessage}" FontSize="13"
-                                       Foreground="{DynamicResource TextSecondaryBrush}" />
-                        </Border>
+                <!-- AT 栏（未选 AT） -->
+                <Border Opacity="{Binding AtPanelOpacity}" IsHitTestVisible="{Binding IsNewTaskPanelView}"
+                        Background="{DynamicResource SystemRegionBrush}"
+                        BorderBrush="{DynamicResource SurfaceDividerBrush}" BorderThickness="0,0,1,0">
+                    <Border.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Border.Transitions>
+                    <DockPanel>
+                        <TextBlock DockPanel.Dock="Top" Classes="section-header" Text="任务" Margin="12,12,12,8" />
 
-                        <!-- 已有 Agent 列表 -->
-                        <TextBlock Text="已有 Agent" FontSize="18" FontWeight="Bold" Margin="0,8,0,4"
-                                   IsVisible="{Binding ArchiveItems.Count}" />
-                        <ItemsControl ItemsSource="{Binding ArchiveItems}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Border Classes="archive-list-item" Margin="0,4" Padding="16,12" CornerRadius="8">
-                                        <Grid ColumnDefinitions="*, Auto">
-                                            <Button Grid.Column="0" Click="ArchiveItemView_Click"
-                                                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
-                                                    Background="Transparent" BorderThickness="0" Padding="0">
-                                                <StackPanel Spacing="4">
-                                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                                        <TextBlock Text="{Binding DisplayName}" FontSize="15" FontWeight="Bold" />
-                                                        <Border IsVisible="{Binding IsAuto}" CornerRadius="4"
-                                                                Background="{DynamicResource BrandPrimaryBrush}" Padding="6,1"
-                                                                VerticalAlignment="Center">
-                                                            <TextBlock Text="自动" FontSize="10" Foreground="White" />
-                                                        </Border>
-                                                    </StackPanel>
-                                                    <StackPanel Orientation="Horizontal" Spacing="12">
-                                                        <TextBlock Text="{Binding AgentType}" FontSize="12"
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="8,0,8,16" Spacing="4">
+
+                                <!-- 上区：已激活 AT -->
+                                <TextBlock Text="已激活" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="4,0,0,2"
+                                           IsVisible="{Binding AtPanel.ActiveItems.Count}" />
+                                <ItemsControl ItemsSource="{Binding AtPanel.ActiveItems}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Classes="at-item" Tapped="AtItem_Tapped" Background="Transparent">
+                                                <Border.ContextMenu>
+                                                    <ContextMenu>
+                                                        <MenuItem Header="销毁并归档" Click="DestroyAtItem_Click" />
+                                                    </ContextMenu>
+                                                </Border.ContextMenu>
+                                                <Grid ColumnDefinitions="Auto,*" Margin="8,6">
+                                                    <Border Classes="status-dot" Classes.active="{Binding IsRunning}"
+                                                            VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                    <StackPanel Grid.Column="1" Spacing="2">
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold" />
+                                                        <TextBlock Text="{Binding AgentType}" FontSize="11"
                                                                    Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                        <TextBlock Text="{Binding LastArchivedAt, StringFormat='yyyy-MM-dd HH:mm'}" FontSize="12"
-                                                                   Foreground="{DynamicResource TextMutedBrush}" />
                                                     </StackPanel>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- 下区：未激活（归档态）AT -->
+                                <TextBlock Text="已归档" FontSize="12" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="4,8,0,2"
+                                           IsVisible="{Binding AtPanel.ArchivedItems.Count}" />
+                                <ItemsControl ItemsSource="{Binding AtPanel.ArchivedItems}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Classes="at-item" Tapped="ArchivedAtItem_Tapped" Background="Transparent">
+                                                <Grid ColumnDefinitions="*,Auto,Auto" Margin="8,6">
+                                                    <StackPanel Grid.Column="0" Spacing="2">
+                                                        <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold" />
+                                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                                            <TextBlock Text="{Binding AgentType}" FontSize="11"
+                                                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                            <TextBlock Text="{Binding LastArchivedAt, StringFormat='yyyy-MM-dd HH:mm'}" FontSize="11"
+                                                                       Foreground="{DynamicResource TextMutedBrush}" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                    <Button Grid.Column="1" Content="激活" Padding="10,4" FontSize="12"
+                                                            Click="ActivateArchivedAt_Click" Margin="4,0,0,0" />
+                                                    <Button Grid.Column="2" Content="删除" Padding="10,4" FontSize="12"
+                                                            Classes="danger-btn" Click="DeleteArchivedAt_Click" Margin="4,0,0,0" />
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- 空态 -->
+                                <TextBlock Text="暂无任务" FontSize="13" Foreground="{DynamicResource TextMutedBrush}"
+                                           HorizontalAlignment="Center" Margin="0,16"
+                                           IsVisible="{Binding !AtPanel.ActiveItems.Count}" />
+                            </StackPanel>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+
+                <!-- agent 树（选中 AT） -->
+                <Border Opacity="{Binding AgentTreeOpacity}" IsHitTestVisible="{Binding IsConversationView}"
+                        BorderBrush="{DynamicResource SurfaceDividerBrush}" BorderThickness="0,0,1,0" Padding="4">
+                    <Border.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Border.Transitions>
+                    <DockPanel>
+                        <Grid DockPanel.Dock="Top" ColumnDefinitions="*, Auto" Margin="4,0,4,4">
+                            <TextBlock Grid.Column="0" Classes="section-header" Text="Agent 树" />
+                            <Button Grid.Column="1" Content="返回" Click="ReturnToHomeButton_Click"
+                                    Padding="12,4" FontSize="12" />
+                        </Grid>
+                        <Grid RowDefinitions="Auto, *">
+                            <TextBlock Text="Agent" Classes="section-header" Margin="4,0,0,2" />
+                            <TreeView x:Name="AgentTreeView" Grid.Row="1"
+                                      ItemsSource="{Binding AgentTree.Nodes}"
+                                      ItemTemplate="{StaticResource AgentNodeTemplate}"
+                                      SelectionChanged="TreeView_SelectionChanged"
+                                      ScrollViewer.VerticalScrollBarVisibility="Auto">
+                                <TreeView.Styles>
+                                    <Style Selector="TreeViewItem">
+                                        <Setter Property="IsExpanded" Value="{Binding IsExpanded}" />
+                                    </Style>
+                                </TreeView.Styles>
+                            </TreeView>
+                        </Grid>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
+            <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" Background="{DynamicResource SurfaceDividerBrush}" />
+
+            <!-- ══════════ 中右（合并面板 ↔ 对话+Inspector 互斥，Opacity 过渡） ══════════ -->
+            <Grid Grid.Column="2">
+
+                <!-- 合并面板（未选 AT） -->
+                <Border Opacity="{Binding NewTaskPanelOpacity}" IsHitTestVisible="{Binding IsNewTaskPanelView}"
+                        Background="{DynamicResource SystemRegionBrush}">
+                    <Border.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Border.Transitions>
+                    <Grid>
+                        <!-- 按钮态 -->
+                        <StackPanel IsVisible="{Binding IsNewTaskButtonView}"
+                                    HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="560" Spacing="16" Margin="24">
+                            <StackPanel HorizontalAlignment="Center" Spacing="4">
+                                <TextBlock Text="Orange" FontSize="42" FontWeight="Bold" HorizontalAlignment="Center"
+                                           Foreground="{DynamicResource OrangeBrush}" />
+                                <TextBlock Text="Agent Module System" FontSize="14" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" />
+                            </StackPanel>
+
+                            <Border IsVisible="{Binding HomeStatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}"
+                                    Background="{DynamicResource SurfaceHoverBrush}"
+                                    BorderBrush="{DynamicResource BrandPrimaryBrush}"
+                                    BorderThickness="0,0,0,2" CornerRadius="6" Padding="16,10">
+                                <TextBlock Text="{Binding HomeStatusMessage}" FontSize="13"
+                                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                            </Border>
+
+                            <Button Click="NewAgentButton_Click" HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left" Padding="16,12" Classes="menu-card">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="+ 新建任务" FontSize="16" FontWeight="Bold" />
+                                    <TextBlock Text="选择一个入口 Role 作为主 Agent，创建新的任务（AT）。" TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+
+                        <!-- 入口 Role 列表态 -->
+                        <ScrollViewer IsVisible="{Binding IsEntryRoleListView}" VerticalScrollBarVisibility="Auto">
+                            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="560" Spacing="16" Margin="24">
+                                <TextBlock Text="新建任务" FontSize="28" FontWeight="Bold" HorizontalAlignment="Center" />
+                                <TextBlock Text="选择入口 Agent 类型（来自当前激活版本）" FontSize="14" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" Margin="0,0,0,8" />
+
+                                <ItemsControl ItemsSource="{Binding EntryRoleItems}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Click="EntryRoleButton_Click" HorizontalAlignment="Stretch"
+                                                    HorizontalContentAlignment="Left" Padding="16,12" Classes="menu-card" Margin="0,4">
+                                                <StackPanel Spacing="4">
+                                                    <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="Bold" />
+                                                    <TextBlock Text="{Binding Description}" TextWrapping="Wrap"
+                                                               Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" />
                                                 </StackPanel>
                                             </Button>
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                                <Button Content="激活" Click="ActivateArchiveItem_Click"
-                                                        Padding="12,6" FontSize="13" />
-                                                <Button Content="删除" Click="DeleteArchiveItem_Click"
-                                                        Padding="12,6" FontSize="13"
-                                                        Classes="danger-btn" />
-                                            </StackPanel>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
 
-                        <!-- 空态提示 -->
-                        <TextBlock Text="暂无已保存的 Agent 归档" FontSize="14"
-                                   Foreground="{DynamicResource TextMutedBrush}"
-                                   HorizontalAlignment="Center" Margin="0,24"
-                                   IsVisible="{Binding !ArchiveItems.Count}" />
+                                <TextBlock Text="当前激活版本无入口 Role" FontSize="13" Foreground="{DynamicResource TextMutedBrush}"
+                                           HorizontalAlignment="Center" Margin="0,8"
+                                           IsVisible="{Binding !EntryRoleItems.Count}" />
 
-                        <!-- 新建 Agent 按钮 -->
-                        <Button Click="NewAgentButton_Click" HorizontalAlignment="Stretch"
-                                HorizontalContentAlignment="Left" Padding="16,12" Classes="menu-card" Margin="0,8,0,0">
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="+ 新建 Agent" FontSize="16" FontWeight="Bold" />
-                                <TextBlock Text="创建新的主 Agent 开始工作。" TextWrapping="Wrap"
-                                           Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" />
+                                <Button Click="BackToHomeButton_Click" Content="返回" HorizontalAlignment="Center" Margin="0,8,0,0" />
                             </StackPanel>
-                        </Button>
-                    </StackPanel>
-                </ScrollViewer>
-            </DockPanel>
-        </Border>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
 
-        <!-- ═══ 新建 Agent 菜单 ═══ -->
-        <Border IsVisible="{Binding IsNewAgentMenuView}" Background="{DynamicResource SystemRegionBrush}">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="560" Spacing="16" Margin="24,0,0,0">
-                    <TextBlock Text="新建 Agent" FontSize="28" FontWeight="Bold" HorizontalAlignment="Center" />
-                    <TextBlock Text="选择入口 Agent 类型（来自当前激活版本）" FontSize="14" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" Margin="0,0,0,8" />
+                <!-- 对话 + Inspector（选中 AT） -->
+                <Grid Opacity="{Binding ConversationOpacity}" IsHitTestVisible="{Binding IsConversationView}"
+                      ColumnDefinitions="*, Auto, 320">
+                    <Grid.Transitions>
+                        <Transitions>
+                            <DoubleTransition Property="Opacity" Duration="0:0:0.2" />
+                        </Transitions>
+                    </Grid.Transitions>
 
-                    <ItemsControl ItemsSource="{Binding EntryRoleItems}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Button Click="EntryRoleButton_Click" HorizontalAlignment="Stretch"
-                                        HorizontalContentAlignment="Left" Padding="16,12" Classes="menu-card" Margin="0,4">
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="{Binding Name}" FontSize="16" FontWeight="Bold" />
-                                        <TextBlock Text="{Binding Description}" TextWrapping="Wrap"
-                                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" />
-                                    </StackPanel>
-                                </Button>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                    <!-- 中栏：对话 -->
+                    <Border Grid.Column="0" Padding="4">
+                        <DockPanel>
+                            <StackPanel DockPanel.Dock="Bottom" Margin="4,8,4,4">
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <TextBlock Grid.Column="0" Text="{Binding ContextStatsText}"
+                                               FontSize="{DynamicResource FontSizeSmall}"
+                                               Foreground="{DynamicResource TextMutedBrush}"
+                                               Margin="2,0,2,4" />
+                                    <Button Grid.Column="1" x:Name="BackToBottomButton" Content="↓"
+                                            IsVisible="False"
+                                            Click="BackToBottomButton_Click"
+                                            Padding="8,2" FontSize="{DynamicResource FontSizeSmall}" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*, Auto">
+                                    <TextBox x:Name="InputTextBox"
+                                             PlaceholderText="输入消息..."
+                                             Grid.Column="0"
+                                             Text="{Binding InputText}"
+                                             AcceptsReturn="True"
+                                             TextWrapping="Wrap"
+                                             MaxHeight="150"
+                                             ScrollViewer.VerticalScrollBarVisibility="Auto" />
+                                    <Button x:Name="SubmitButton"
+                                            Content="{Binding SubmitButtonText}"
+                                            Grid.Column="1" Margin="4,0,0,0"
+                                            IsEnabled="{Binding CanSubmit}"
+                                            Click="SubmitButton_Click" />
+                                </Grid>
+                            </StackPanel>
 
-                    <TextBlock Text="当前激活版本无入口 Role" FontSize="13" Foreground="{DynamicResource TextMutedBrush}"
-                               HorizontalAlignment="Center" Margin="0,8"
-                               IsVisible="{Binding !EntryRoleItems.Count}" />
+                            <ScrollViewer x:Name="ChatScroll" VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding Conversation.Items}" Margin="4">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Classes="chat-card"
+                                                    Classes.chat-user="{Binding IsUser}"
+                                                    Classes.chat-content="{Binding IsContent}"
+                                                    Classes.chat-toolcall="{Binding IsToolCall}"
+                                                    Classes.chat-error="{Binding IsError}"
+                                                    Classes.chat-notice="{Binding IsNotice}"
+                                                    Tapped="ChatItem_Tapped">
+                                                <StackPanel Spacing="2">
+                                                    <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding !IsNotice}">
+                                                        <TextBlock Grid.Column="0" Classes="role-label" Text="{Binding RoleLabel}" />
+                                                        <TextBlock Grid.Column="1" Classes="timestamp" Text="{Binding Timestamp, StringFormat='HH:mm:ss'}" />
+                                                    </Grid>
+                                                    <StackPanel IsVisible="{Binding HasThinking}" Spacing="2">
+                                                        <Grid ColumnDefinitions="Auto,*" Classes="thinking-header" Tapped="ThinkingHeader_Tapped">
+                                                            <TextBlock Grid.Column="0" Text="{Binding ThinkingArrow}" Classes="thinking-arrow"/>
+                                                            <TextBlock Grid.Column="1" Text="思考过程" Classes="thinking-label"/>
+                                                        </Grid>
+                                                        <ScrollViewer IsVisible="{Binding IsThinkingExpanded}"
+                                                                      MaxHeight="160"
+                                                                      VerticalScrollBarVisibility="Auto"
+                                                                      HorizontalScrollBarVisibility="Disabled"
+                                                                      PointerWheelChanged="ThinkingScroll_PointerWheelChanged"
+                                                                      ScrollChanged="ThinkingScroll_ScrollChanged">
+                                                            <ContentControl Content="{Binding RenderedThinking}" />
+                                                        </ScrollViewer>
+                                                    </StackPanel>
+                                                    <!-- 非 Content（用户输入/提示/错误）：纯文本，不渲染 markdown -->
+                                                    <SelectableTextBlock Text="{Binding Text}" TextWrapping="Wrap"
+                                                                         IsVisible="{Binding !IsContent}"
+                                                                         Classes.notice="{Binding IsNotice}" />
+                                                    <!-- Content（助手回复）：markdown 渲染产物 -->
+                                                    <ContentControl Content="{Binding RenderedContent}"
+                                                                   IsVisible="{Binding IsContent}"
+                                                                   Classes.notice="{Binding IsNotice}" />
+                                                    <!-- 工具等待指示器：流式轮次以工具调用结束时，在已接受完毕的正文下方显示三点等待动画 -->
+                                                    <StackPanel Orientation="Horizontal" Classes="tool-await"
+                                                                IsVisible="{Binding IsAwaitingTool}">
+                                                        <Border Classes="tool-await-dot dot-0" />
+                                                        <Border Classes="tool-await-dot dot-1" />
+                                                        <Border Classes="tool-await-dot dot-2" />
+                                                    </StackPanel>
+                                                    <Border Classes="tool-subpanel"
+                                                            IsVisible="{Binding HasToolCall}">
+                                                        <StackPanel Spacing="1">
+                                                            <Grid ColumnDefinitions="Auto,*" Classes="tool-header" Tapped="ToolHeader_Tapped">
+                                                                <TextBlock Grid.Column="0" Text="{Binding ToolArrow}" Classes="tool-arrow"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding ToolDisplay}" FontWeight="Bold"/>
+                                                            </Grid>
+                                                            <StackPanel Spacing="1" IsVisible="{Binding IsToolExpanded}">
+                                                                <SelectableTextBlock Text="{Binding ToolArgs}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeSmall}" />
+                                                                <SelectableTextBlock Text="{Binding ToolResultJson}" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeSmall}" />
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <StackPanel Classes="chat-actions" IsVisible="{Binding CanShowActions}" Margin="0,4,0,0">
+                                                        <Button Classes="chat-action-btn" Content="复制"
+                                                                Click="CopyButton_Click" Tapped="ChatActionButton_Tapped"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
 
-                    <Button Click="BackToHomeButton_Click" Content="返回" HorizontalAlignment="Center" Margin="0,8,0,0" />
-                </StackPanel>
-            </ScrollViewer>
-        </Border>
+                    <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" Background="{DynamicResource SurfaceDividerBrush}" />
 
-        <!-- ═══ 三栏对话视图 ═══ -->
-        <Grid ColumnDefinitions="260, Auto, *, Auto, 320" IsVisible="{Binding IsConversationView}">
+                    <!-- 右栏：Inspector（监视器/编辑器 tab） -->
+                    <Border Grid.Column="2" BorderBrush="{DynamicResource SurfaceDividerBrush}" BorderThickness="1,0,0,0" Padding="4">
+                        <DockPanel>
+                            <TextBlock DockPanel.Dock="Top" Classes="section-header" Text="Inspector" />
 
-        <!-- 左栏：agent 树 -->
-        <Border Grid.Column="0" BorderBrush="{DynamicResource SurfaceDividerBrush}" BorderThickness="0,0,1,0" Padding="4">
-            <DockPanel>
-                <Grid DockPanel.Dock="Top" ColumnDefinitions="*, Auto" Margin="4,0,4,4">
-                    <TextBlock Grid.Column="0" Classes="section-header" Text="Agent 树" />
-                    <Button Grid.Column="1" Content="返回" Click="ReturnToHomeButton_Click"
-                            Padding="12,4" FontSize="12" />
-                </Grid>
-                <TreeView ItemsSource="{Binding AgentTree.Nodes}"
-                          SelectionChanged="TreeView_SelectionChanged"
-                          ScrollViewer.VerticalScrollBarVisibility="Auto">
-                    <TreeView.Styles>
-                        <Style Selector="TreeViewItem">
-                            <Setter Property="IsExpanded" Value="{Binding IsExpanded}" />
-                        </Style>
-                    </TreeView.Styles>
-                    <TreeView.ItemTemplate>
-                        <TreeDataTemplate ItemsSource="{Binding Children}">
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <Border Grid.Column="0" Classes="status-dot"
-                                        Classes.active="{Binding IsActive}"
-                                        Classes.idle="{Binding IsIdle}"
-                                        Classes.archived-interrupted="{Binding IsArchivedInterrupted}"
-                                        Classes.archived-reported="{Binding IsArchivedReported}" />
-                                <TextBlock Grid.Column="1" Text="{Binding DisplayName}"
-                                           Classes.idle="{Binding IsIdle}"
-                                           Classes.archived-interrupted="{Binding IsArchivedInterrupted}"
-                                           Classes.archived-reported="{Binding IsArchivedReported}" />
-                                <Border Grid.Column="2" Classes="interrupt-btn"
-                                        IsVisible="{Binding CanInterrupt}"
-                                        Tapped="InterruptButton_Click"
-                                        Margin="4,0,0,0">
-                                    <TextBlock Classes="interrupt-icon" Text="■" FontSize="{DynamicResource FontSizeSmall}"
-                                               VerticalAlignment="Center"
-                                               HorizontalAlignment="Center"/>
-                                </Border>
-                            </Grid>
-                        </TreeDataTemplate>
-                    </TreeView.ItemTemplate>
-                </TreeView>
-            </DockPanel>
-        </Border>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding Inspector.IsMonitor}">
+                                <StackPanel Margin="4" Spacing="8">
+                                    <Button Content="保存"
+                                            IsVisible="{Binding Inspector.CanSaveAgent}"
+                                            Click="SaveAgentButton_Click"
+                                            HorizontalAlignment="Left" Margin="0,0,0,4" />
+                                    <Button Content="激活"
+                                            IsVisible="{Binding Inspector.CanActivateArchive}"
+                                            Click="ActivateArchiveButton_Click"
+                                            HorizontalAlignment="Left" Margin="0,0,0,4" />
 
-        <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" Background="{DynamicResource SurfaceDividerBrush}" />
+                                    <Button Content="编辑"
+                                            IsVisible="{Binding Inspector.CanEditCurrentItem}"
+                                            Click="EditItemButton_Click"
+                                            HorizontalAlignment="Left" Margin="0,0,0,4" />
 
-        <!-- 中栏：对话 -->
-        <Border Grid.Column="2" Padding="4">
-            <DockPanel>
-                <Grid DockPanel.Dock="Bottom" ColumnDefinitions="*, Auto" Margin="4">
-                    <TextBox x:Name="InputTextBox"
-                             PlaceholderText="输入消息..."
-                             Grid.Column="0"
-                             Text="{Binding InputText}"
-                             AcceptsReturn="True"
-                             TextWrapping="Wrap"
-                             MaxHeight="150"
-                             ScrollViewer.VerticalScrollBarVisibility="Auto" />
-                    <Button x:Name="SubmitButton"
-                            Content="{Binding SubmitButtonText}"
-                            Grid.Column="1" Margin="4,0,0,0"
-                            IsEnabled="{Binding !IsBusy}"
-                            Click="SubmitButton_Click" />
-                </Grid>
+                                    <Button Content="删除条目"
+                                            IsVisible="{Binding Inspector.CanEditCurrentItem}"
+                                            Click="DeleteItemButton_Click"
+                                            HorizontalAlignment="Left" Margin="0,0,0,4" />
 
-                <!-- 单 ScrollViewer（无 ListBox 内置 ScrollViewer 嵌套，避免流式输出时双重测量导致滚动跳跃） -->
-                <ScrollViewer x:Name="ChatScroll" VerticalScrollBarVisibility="Auto">
-                    <ItemsControl ItemsSource="{Binding Conversation.Items}" Margin="4">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border Classes="chat-card"
-                                        Classes.chat-user="{Binding IsUser}"
-                                        Classes.chat-content="{Binding IsContent}"
-                                        Classes.chat-toolcall="{Binding IsToolCall}"
-                                        Classes.chat-error="{Binding IsError}"
-                                        Classes.chat-notice="{Binding IsNotice}"
-                                        Tapped="ChatItem_Tapped">
-                                    <StackPanel Spacing="2">
-                                        <!-- 角色标签行（Notice 除外） -->
-                                        <Grid ColumnDefinitions="*, Auto" IsVisible="{Binding !IsNotice}">
-                                            <TextBlock Grid.Column="0" Classes="role-label" Text="{Binding RoleLabel}" />
-                                            <TextBlock Grid.Column="1" Classes="timestamp" Text="{Binding Timestamp, StringFormat='HH:mm:ss'}" />
-                                        </Grid>
-                                        <!-- S3：思考附件区域（有思考内容时显示） -->
-                                        <StackPanel IsVisible="{Binding HasThinking}" Spacing="2">
-                                            <Grid ColumnDefinitions="Auto,*" Classes="thinking-header" Tapped="ThinkingHeader_Tapped">
-                                                <TextBlock Grid.Column="0" Text="{Binding ThinkingArrow}" Classes="thinking-arrow"/>
-                                                <TextBlock Grid.Column="1" Text="思考过程" Classes="thinking-label"/>
-                                            </Grid>
-                                            <!-- R2：受限展示（限高约 8 行 + 内部滚动，防止思考过长顶开历史） -->
-                                            <ScrollViewer IsVisible="{Binding IsThinkingExpanded}"
-                                                          MaxHeight="160"
-                                                          VerticalScrollBarVisibility="Auto"
-                                                          HorizontalScrollBarVisibility="Disabled"
-                                                          PointerWheelChanged="ThinkingScroll_PointerWheelChanged"
-                                                          ScrollChanged="ThinkingScroll_ScrollChanged">
-                                                <SelectableTextBlock Text="{Binding ThinkingText}" TextWrapping="Wrap"
-                                                                     Classes="thinking-text"/>
-                                            </ScrollViewer>
-                                        </StackPanel>
-                                        <!-- 正文 -->
-                                        <SelectableTextBlock Text="{Binding Text}"
-                                                   TextWrapping="Wrap"
-                                                   Classes.notice="{Binding IsNotice}" />
-                                        <Border Classes="tool-subpanel"
-                                                IsVisible="{Binding HasToolCall}">
-                                            <StackPanel Spacing="1">
-                                                <SelectableTextBlock Text="{Binding ToolDisplay}" FontWeight="Bold" />
-                                                <SelectableTextBlock Text="{Binding ToolArgs}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeSmall}" />
-                                                <SelectableTextBlock Text="{Binding ToolResultJson}" Foreground="{DynamicResource TextMutedBrush}" TextWrapping="Wrap" FontSize="{DynamicResource FontSizeSmall}" />
-                                            </StackPanel>
-                                        </Border>
-                                        <!-- R3：底部操作按钮栏（复制 / 撤回，仅 User/Content，右对齐常显） -->
-                                        <StackPanel Classes="chat-actions" IsVisible="{Binding CanShowActions}" Margin="0,4,0,0">
-                                            <Button Classes="chat-action-btn" Content="复制"
-                                                    Click="CopyButton_Click" Tapped="ChatActionButton_Tapped"/>
-                                            <Button Classes="chat-action-btn" Content="撤回"
-                                                    Click="WithdrawButton_Click" Tapped="ChatActionButton_Tapped"/>
-                                        </StackPanel>
-                                    </StackPanel>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                </ScrollViewer>
-            </DockPanel>
-        </Border>
+                                    <SelectableTextBlock Text="{Binding Inspector.Message}"
+                                               TextWrapping="Wrap"
+                                               IsVisible="{Binding !Inspector.HasContent}" />
+                                    <ItemsControl ItemsSource="{Binding Inspector.Sections}" IsVisible="{Binding Inspector.HasContent}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Margin="0,4" Spacing="2">
+                                                    <TextBlock Classes="inspector-section-title" Text="{Binding Title}" />
+                                                    <ItemsControl ItemsSource="{Binding Items}">
+                                                        <ItemsControl.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <Grid ColumnDefinitions="120, *" Margin="0,1">
+                                                                    <TextBlock Grid.Column="0" Classes="inspector-key" Text="{Binding Key}" />
+                                                                    <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
+                                                                </Grid>
+                                                            </DataTemplate>
+                                                        </ItemsControl.ItemTemplate>
+                                                    </ItemsControl>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
 
-        <GridSplitter Grid.Column="3" Width="4" ResizeDirection="Columns" Background="{DynamicResource SurfaceDividerBrush}" />
-
-        <!-- 右栏：Inspector（监视器/编辑器 tab） -->
-        <Border Grid.Column="4" BorderBrush="{DynamicResource SurfaceDividerBrush}" BorderThickness="1,0,0,0" Padding="4">
-            <DockPanel>
-                <TextBlock DockPanel.Dock="Top" Classes="section-header" Text="Inspector" />
-
-                <!-- 监视器面板 -->
-                <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding Inspector.IsMonitor}">
-                    <StackPanel Margin="4" Spacing="8">
-                        <!-- 保存主 agent 树按钮（仅主 agent + 空闲态） -->
-                        <Button Content="保存"
-                                IsVisible="{Binding Inspector.CanSaveAgent}"
-                                Click="SaveAgentButton_Click"
-                                HorizontalAlignment="Left" Margin="0,0,0,4" />
-                        <!-- S6/R6：激活归档主 agent 按钮 -->
-                        <Button Content="激活"
-                                IsVisible="{Binding Inspector.CanActivateArchive}"
-                                Click="ActivateArchiveButton_Click"
-                                HorizontalAlignment="Left" Margin="0,0,0,4" />
-
-                        <!-- 编辑按钮（仅当监视器展示可编辑消息时可见） -->
-                        <Button Content="编辑"
-                                IsVisible="{Binding Inspector.CanEditCurrentItem}"
-                                Click="EditItemButton_Click"
-                                HorizontalAlignment="Left" Margin="0,0,0,4" />
-
-                        <!-- 删除条目按钮（仅当监视器展示含 BuildId 消息时可见） -->
-                        <Button Content="删除条目"
-                                IsVisible="{Binding Inspector.CanEditCurrentItem}"
-                                Click="DeleteItemButton_Click"
-                                HorizontalAlignment="Left" Margin="0,0,0,4" />
-
-                        <SelectableTextBlock Text="{Binding Inspector.Message}"
-                                   TextWrapping="Wrap"
-                                   IsVisible="{Binding !Inspector.HasContent}" />
-                        <ItemsControl ItemsSource="{Binding Inspector.Sections}" IsVisible="{Binding Inspector.HasContent}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <StackPanel Margin="0,4" Spacing="2">
-                                        <TextBlock Classes="inspector-section-title" Text="{Binding Title}" />
-                                        <ItemsControl ItemsSource="{Binding Items}">
+                                    <StackPanel Margin="0,4" Spacing="2"
+                                                IsVisible="{Binding Inspector.IsAgentView}">
+                                        <TextBlock Classes="inspector-section-title" Text="可编辑模块" />
+                                        <ItemsControl ItemsSource="{Binding Inspector.EditableModules}">
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
-                                                    <Grid ColumnDefinitions="120, *" Margin="0,1">
-                                                        <TextBlock Grid.Column="0" Classes="inspector-key" Text="{Binding Key}" />
-                                                        <SelectableTextBlock Grid.Column="1" Text="{Binding Value}" TextWrapping="Wrap" />
-                                                    </Grid>
+                                                    <Button Content="{Binding DisplayName}"
+                                                            IsEnabled="{Binding CanEdit}"
+                                                            Click="ModuleButton_Click"
+                                                            Margin="0,1" HorizontalAlignment="Stretch"
+                                                            HorizontalContentAlignment="Left" />
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
                                         </ItemsControl>
                                     </StackPanel>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
 
-                        <!-- 可编辑模块列表 section（仅在 agent 视图显示） -->
-                        <StackPanel Margin="0,4" Spacing="2"
-                                    IsVisible="{Binding Inspector.IsAgentView}">
-                            <TextBlock Classes="inspector-section-title" Text="可编辑模块" />
-                            <ItemsControl ItemsSource="{Binding Inspector.EditableModules}">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Button Content="{Binding DisplayName}"
-                                                Click="ModuleButton_Click"
-                                                Margin="0,1" HorizontalAlignment="Stretch"
-                                                HorizontalContentAlignment="Left" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </StackPanel>
-                    </StackPanel>
-                </ScrollViewer>
+                                    <StackPanel Margin="0,4" Spacing="2"
+                                                IsVisible="{Binding Inspector.IsAgentView}">
+                                        <TextBlock Classes="inspector-section-title" Text="可删除模块" />
+                                        <ItemsControl ItemsSource="{Binding Inspector.DeletableModules}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Content="{Binding DisplayName}"
+                                                            IsEnabled="{Binding CanDelete}"
+                                                            Click="DeletableModuleButton_Click"
+                                                            Margin="0,1" HorizontalAlignment="Stretch"
+                                                            HorizontalContentAlignment="Left" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </StackPanel>
+                            </ScrollViewer>
 
-                <!-- 编辑器面板 -->
-                <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding Inspector.IsEditor}">
-                    <StackPanel Margin="4" Spacing="4">
-                        <TextBlock Classes="editor-title" Text="编辑器"
-                                   IsVisible="{Binding Inspector.EditorPanel, Converter={x:Static ObjectConverters.IsNull}}" />
-                        <SelectableTextBlock Classes="editor-error" Text="{Binding Inspector.EditorError}"
-                                   IsVisible="{Binding Inspector.EditorError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
-                        <ContentControl Content="{Binding Inspector.EditorPanel}" />
-                    </StackPanel>
-                </ScrollViewer>
-            </DockPanel>
-        </Border>
-
-    </Grid>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto" IsVisible="{Binding Inspector.IsEditor}">
+                                <StackPanel Margin="4" Spacing="4">
+                                    <TextBlock Classes="editor-title" Text="编辑器"
+                                               IsVisible="{Binding Inspector.EditorPanel, Converter={x:Static ObjectConverters.IsNull}}" />
+                                    <SelectableTextBlock Classes="editor-error" Text="{Binding Inspector.EditorError}"
+                                               IsVisible="{Binding Inspector.EditorError, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                                    <ContentControl Content="{Binding Inspector.EditorPanel}" />
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
 
     </DockPanel>
 </Window>

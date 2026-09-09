@@ -3,6 +3,7 @@ using System.Text.Json;
 using Orange.Ams;
 using Orange.Ams.Assets;
 using Orange.Ams.Definitions;
+using Orange.Ams.Tests.TestHelpers;
 using Orange.Ams.Tools;
 using Orange.Ams.Tools.BuiltIn;
 
@@ -17,8 +18,16 @@ namespace Orange.Ams.Tests;
 /// BuiltinVersionProvider 生成/幂等、EngineToolCatalog、ToolBindingService、
 /// AssetManager.EnabledToolPackages 收集。
 /// </summary>
+[Collection("ams-tests")]
 public class BuiltinVersionTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public BuiltinVersionTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     private const string ManifestRel = "1.0/manifest.json";
 
     // ═══════════════ 嵌入资源完整性 ═══════════════
@@ -35,8 +44,16 @@ public class BuiltinVersionTests
         var manifest = LoadBuiltin<AssetManifest>(ManifestRel)!;
         Assert.Equal("version", manifest.Kind);
         Assert.Equal("1.0", manifest.Version);
-        Assert.Equal(new[] { "basis", "ams" }, manifest.Tools);
-        Assert.Equal(new[] { "AdapterRole", "PlannerPlanningRole", "TestPlannerAnalysisRole", "LppDailyRole" }, manifest.EntryRoles);
+        // ADR 0041：basis/ams 大包拆分为细粒度包（manifest 声明全部启用；机制必需包 delegation/internal-delegation 不随版本）
+        // ADR 0042：阅读工具二次拆包——file-read（直接阅读）与 file-window（窗口化）均在 manifest
+        Assert.Contains("file-read", manifest.Tools);
+        Assert.Contains("file-window", manifest.Tools);
+        Assert.Contains("grill", manifest.Tools);
+        Assert.DoesNotContain("basis", manifest.Tools);
+        Assert.DoesNotContain("ams", manifest.Tools);
+        Assert.DoesNotContain("delegation", manifest.Tools);
+        Assert.DoesNotContain("internal-delegation", manifest.Tools);
+        Assert.Equal(new[] { "AdapterRole", "PlannerPlanningRole", "TestPlannerAnalysisRole", "LppDailyRole", "CodeFacetManagerRole" }, manifest.EntryRoles);
         Assert.Equal(BuiltInDefinitions.GetAllRoles().Count, manifest.Roles.Count);
         Assert.Equal(BuiltInDefinitions.GetAllDelegations().Count, manifest.Delegations.Count);
         // 每个声明 ID 均有定义 JSON
@@ -78,7 +95,8 @@ public class BuiltinVersionTests
             Assert.Equal(builtin.AllowedTags, generated.AllowedTags);
             Assert.Equal(builtin.RequiredModalities, generated.RequiredModalities);
             Assert.Equal(builtin.AdvanceTargetRoleId, generated.AdvanceTargetRoleId);
-            Assert.Equal(JsonSerializer.Serialize(builtin.ScoringWeights), JsonSerializer.Serialize(generated.ScoringWeights));
+            Assert.Equal(builtin.Keyword, generated.Keyword);
+            Assert.Equal(builtin.CachePreferring, generated.CachePreferring);
             Assert.Equal(JsonSerializer.Serialize(builtin.RoleConfigs), JsonSerializer.Serialize(generated.RoleConfigs));
             Assert.Equal(JsonSerializer.Serialize(builtin.PhaseConfig), JsonSerializer.Serialize(generated.PhaseConfig));
         }
@@ -157,10 +175,9 @@ public class BuiltinVersionTests
     [Fact]
     public void Generate_WritesVersionToDisk_AndIdempotent()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ams_builtin_test_" + Guid.NewGuid().ToString("N"));
+        var root = _fixture.CreateTempDir("ams-builtin");
         try
         {
-            Directory.CreateDirectory(root);
             Assert.True(BuiltinVersionProvider.Generate(root));
             Assert.True(BuiltinVersionProvider.IsInstalled(root));
 
@@ -174,20 +191,29 @@ public class BuiltinVersionTests
         }
         finally
         {
-            try { Directory.Delete(root, true); } catch { }
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
     // ═══════════════ EngineToolCatalog ═══════════════
 
     [Fact]
-    public void EngineToolCatalog_ContainsBasisAndAms()
+    public void EngineToolCatalog_ContainsSplitPackages()
     {
-        Assert.True(EngineToolCatalog.Contains("basis"));
-        Assert.True(EngineToolCatalog.Contains("ams"));
+        // ADR 0041：basis 拆分为 file-read/file-op 等；ams 拆分为 grill/skill 等
+        // ADR 0042：阅读工具二次拆包——file-window（窗口化）与 file-read（直接阅读）均在目录
+        Assert.True(EngineToolCatalog.Contains("file-read"));
+        Assert.True(EngineToolCatalog.Contains("file-window"));
+        Assert.True(EngineToolCatalog.Contains("grill"));
         Assert.False(EngineToolCatalog.Contains("no-such-package"));
-        Assert.NotEmpty(EngineToolCatalog.GetClasses("basis"));
-        Assert.NotEmpty(EngineToolCatalog.GetClasses("ams"));
+        Assert.NotEmpty(EngineToolCatalog.GetClasses("file-read"));
+        Assert.NotEmpty(EngineToolCatalog.GetClasses("file-window"));
+        Assert.NotEmpty(EngineToolCatalog.GetClasses("grill"));
+        Assert.False(EngineToolCatalog.Contains("basis"));
+        Assert.False(EngineToolCatalog.Contains("ams"));
+        // 机制必需工具不在目录（由引擎无条件注册，不随版本）
+        Assert.False(EngineToolCatalog.Contains("delegation"));
+        Assert.False(EngineToolCatalog.Contains("internal-delegation"));
         // 机制必需工具不在目录（由引擎无条件注册）
         Assert.DoesNotContain(typeof(DelegationTools), EngineToolCatalog.GetAllClasses());
     }
@@ -195,10 +221,12 @@ public class BuiltinVersionTests
     [Fact]
     public void EngineToolCatalog_ScanAndCreate_ProducesTools()
     {
-        var basisTools = EngineToolCatalog.ScanAndCreate("basis");
-        Assert.NotEmpty(basisTools);
-        Assert.Contains(basisTools, t => t.Name == "basis_GetCurrentTime"); // GetCurrentTime 已并入 BasicTools
-        Assert.All(basisTools, t => Assert.StartsWith("basis_", t.Name));
+        var fileOpTools = EngineToolCatalog.ScanAndCreate("file-op");
+        Assert.NotEmpty(fileOpTools);
+        Assert.Contains(fileOpTools, t => t.Name == "file-op_WriteFile");
+        Assert.All(fileOpTools, t => Assert.StartsWith("file-op_", t.Name));
+        // workspace 包含 GetCurrentTime（原 basis_GetCurrentTime）
+        Assert.Contains(EngineToolCatalog.ScanAndCreate("workspace"), t => t.Name == "workspace_GetCurrentTime");
     }
 
     // ═══════════════ ToolBindingService ═══════════════
@@ -211,29 +239,29 @@ public class BuiltinVersionTests
         ToolPackageRegistry.Clear();
         try
         {
-            FrameworkTagRegistry.RegisterTags(new[] { "basis", "ams" });
+            FrameworkTagRegistry.RegisterTags(new[] { "file-op", "file-history" });
 
-            // 预注册 basis 包层1元数据（模拟 RegisterBusinessToolMetadata）
-            var basisMetadata = EngineToolCatalog.ScanAndCreate("basis")
+            // 预注册 file-op 包层1元数据（模拟 RegisterBusinessToolMetadata）
+            var fileOpMetadata = EngineToolCatalog.ScanAndCreate("file-op")
                 .Select(f => ToolMetadata.From(f, ToolSourceType.Reflection))
                 .ToList();
-            ToolPackageRegistry.RegisterPackage("basis", new[] { "basis" }, basisMetadata);
+            ToolPackageRegistry.RegisterPackage("file-op", new[] { "file-op" }, fileOpMetadata);
 
             var warnings = new List<string>();
-            ToolBindingService.BindEnabledPackages(new[] { "basis", "no-such-package" }, warnings);
+            ToolBindingService.BindEnabledPackages(new[] { "file-op", "no-such-package" }, warnings);
 
             Assert.Contains(warnings, w => w.Contains("no-such-package"));
-            Assert.NotNull(FrameworkToolRegistry.Get("basis_GetCurrentTime"));
-            Assert.True(ToolPackageRegistry.IsExecutable("basis_GetCurrentTime"));
+            Assert.NotNull(FrameworkToolRegistry.Get("file-op_WriteFile"));
+            Assert.True(ToolPackageRegistry.IsExecutable("file-op_WriteFile"));
             // 未声明包不绑定执行
-            Assert.False(ToolPackageRegistry.IsExecutable("ams_RequestInternalDelegation"));
+            Assert.False(ToolPackageRegistry.IsExecutable("internal-delegation_RequestInternalDelegation"));
         }
         finally
         {
             FrameworkToolRegistry.Clear();
             ToolPackageRegistry.Clear();
             FrameworkTagRegistry.Clear();
-            FrameworkTagRegistry.RegisterTags(new[] { "basis", "ams" }); // 恢复框架默认
+            FrameworkTagRegistry.RegisterTags(new[] { "file-op", "file-history" }); // 恢复框架默认（ADR 0041）
         }
     }
 
@@ -242,7 +270,7 @@ public class BuiltinVersionTests
     [Fact]
     public void EnabledToolPackages_CollectedFromManifestAndPackages_Deduplicated()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ams_tools_test_" + Guid.NewGuid().ToString("N"));
+        var root = _fixture.CreateTempDir("ams-tools");
         try
         {
             var versionDir = Path.Combine(root, ".ams", "versions", "v1");
@@ -250,7 +278,7 @@ public class BuiltinVersionTests
             {
                 Id = "v1", Kind = "version", Version = "1.0",
                 Roles = { "AdapterRole" },
-                Tools = { "basis", "ams" },
+                Tools = { "file-op", "delegation" },
             });
             // M-4：激活版本必须可完整加载——manifest 声明的 Role 需有对应定义 JSON，否则 Reload 中断
             WriteJson(Path.Combine(versionDir, "roles", "AdapterRole.json"), new RoleDefinition
@@ -260,23 +288,23 @@ public class BuiltinVersionTests
                 PromptText = "测试入口角色",
                 IsEntryRole = true,
             });
-            // 资产包 p1 声明 [ams, basis]（乱序 + 重复 → 保序去重）
+            // 资产包 p1 声明 [delegation, file-op]（乱序 + 重复 → 保序去重）
             var pkgDir = Path.Combine(root, ".ams", "packages", "p1");
             WriteManifest(pkgDir, new AssetManifest
             {
                 Id = "p1", Kind = "package", Version = "1.0",
-                Tools = { "ams", "basis" },
+                Tools = { "delegation", "file-op" },
             });
             WriteRegistry(root, new AssetRegistryFile { Packages = { "p1" } });
 
             var mgr = new AssetManager();
             mgr.Initialize(new AssetManagerOptions { WorkspaceRoot = root, AssetRegistryPath = ".ams/asset-registry.json" });
 
-            Assert.Equal(new[] { "basis", "ams" }, mgr.EnabledToolPackages);
+            Assert.Equal(new[] { "file-op", "delegation" }, mgr.EnabledToolPackages);
         }
         finally
         {
-            try { Directory.Delete(root, true); } catch { }
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
             BuiltInDefinitions.RegisterAll();
         }
     }
@@ -284,10 +312,9 @@ public class BuiltinVersionTests
     [Fact]
     public void NoVersions_EnabledToolPackages_Empty()
     {
-        var root = Path.Combine(Path.GetTempPath(), "ams_tools_none_" + Guid.NewGuid().ToString("N"));
+        var root = _fixture.CreateTempDir("ams-tools-none");
         try
         {
-            Directory.CreateDirectory(root);
             var mgr = new AssetManager();
             mgr.Initialize(new AssetManagerOptions { WorkspaceRoot = root, AssetRegistryPath = ".ams/asset-registry.json" });
             Assert.True(mgr.NeedsVersionGeneration);
@@ -295,7 +322,7 @@ public class BuiltinVersionTests
         }
         finally
         {
-            try { Directory.Delete(root, true); } catch { }
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
             BuiltInDefinitions.RegisterAll();
         }
     }

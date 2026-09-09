@@ -7,7 +7,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 归 ams 包；白名单授权由资产包开发者体系后续任务完成。
 /// 本工具只承载规范文本（命名、字段全集、依赖规则、最小模板），不承载 Tool 设计规范扩展（归属 T2 Tool 设计师委托）。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("dev-guide")]
 public static class DelegationReportDesignGuideTools
 {
     /// <summary>
@@ -105,7 +105,7 @@ public static class DelegationReportDesignGuideTools
         ### 1.8 WorkflowPrompt 编写准则（单独成节）
         - workflowPrompt 是**委托定义字段**（不同于 Role 的 PromptText），描述子 agent 执行该委托的工作流程
         - 用编号步骤列出：需求分析 → 设计 → 正式执行（调用什么工具）→ 完成 → 调用 SubmitReport("XxxResult", {...}) 回报
-        - 明确阶段划分与关键工具调用时机；需要规范注入的工具（如 ams_GetToolDevGuide）在对应步骤显式提及
+        - 明确阶段划分与关键工具调用时机；需要规范注入的工具（如 dev-guide_GetToolDevGuide）在对应步骤显式提及
         - 与 workflowPromptFragmentId 可并存（快照惯例两者同现，如 ToolCreator.json）；加载时 fragmentId 优先（从 prompts/ 填充），无片段时内联 workflowPrompt 兜底
         - 引用一致性：workflowPromptFragmentId 必须等于 prompts/ 目录某文件 id（通常 = TypeId），被引用文件必须存在
 

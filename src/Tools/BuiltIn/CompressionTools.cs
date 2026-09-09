@@ -1,4 +1,4 @@
-﻿namespace Orange.Ams.Tools.BuiltIn;
+namespace Orange.Ams.Tools.BuiltIn;
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -9,11 +9,11 @@ using Orange.Ams.Context.Records;
 using Orange.Ams.Serialization;
 
 /// <summary>
-/// 压缩工具集--4 个 CompressionRole 专用写入工具。
-/// 经 ToolReflectionScanner.ScanType 注册。可见性由 CompressionRole.AllowedToolNames 白名单控制（Q5 决策 A）。
-/// 运行时权限校验由 CompressionModule.RequireActiveCompressionContext 提供（Q3）。
+/// 压缩工具集--4 个 ContextManagerRole 专用写入工具。
+/// 经 ToolReflectionScanner.ScanType 注册。可见性由 ContextManagerRole.AllowedToolNames 白名单控制（Q5 决策 A）。
+/// 运行时权限校验由 CompressionModule.RequireActiveContextMaintenanceContext 提供（Q3）。
 /// </summary>
-[ToolPackage("basis")]
+[ToolPackage("compression")]
 public static class CompressionTools
 {
     /// <summary>创建或更新压缩投影记录。action: replace_with_summary | replace_with_verbatim_critical_info | replace_with_empty | covered_by_anchor</summary>
@@ -29,7 +29,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            var originRoleId = cm.RequireActiveCompressionContext();
+            var originRoleId = cm.RequireActiveContextMaintenanceContext();
 
             // 校验目标 record（需要找到 record 做 OwnerRoleId 校验）
             var convModule = context.Agent.Conversation!;
@@ -58,7 +58,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             var deleted = cm.Delete(recordIdOrProjectionId);
             return deleted
@@ -84,7 +84,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             var htm = context.Agent.GetModules<HardInfoTableModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("HardInfoTableModule 未注册");
@@ -109,7 +109,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             var htm = context.Agent.GetModules<HardInfoTableModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("HardInfoTableModule 未注册");
@@ -136,7 +136,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            var originRoleId = cm.RequireActiveCompressionContext();
+            var originRoleId = cm.RequireActiveContextMaintenanceContext();
 
             // 校验目标 record 的 OwnerRoleId
             var convModule = context.Agent.Conversation!;
@@ -169,7 +169,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            var originRoleId = cm.RequireActiveCompressionContext();
+            var originRoleId = cm.RequireActiveContextMaintenanceContext();
 
             // 校验所有目标 record 的 OwnerRoleId
             var convModule = context.Agent.Conversation!;
@@ -206,7 +206,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             cm.AddSemanticEntry(anchorProjectionId, semantic, position);
             return ToolResult.Success(context.ToolCallId, """{"status":"success","action":"added"}""");
@@ -228,7 +228,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             cm.DeleteSemanticEntry(anchorProjectionId, index);
             return ToolResult.Success(context.ToolCallId, """{"status":"success","action":"deleted"}""");
@@ -251,7 +251,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             cm.UpdateSemanticEntry(anchorProjectionId, index, newSemantic);
             return ToolResult.Success(context.ToolCallId, """{"status":"success","action":"updated"}""");
@@ -265,7 +265,7 @@ public static class CompressionTools
     // ===== 汇报内容压缩 =====
 
     /// <summary>列出所有已完成汇报（HasReport=true）的委托后端模块，返回汇报内容和压缩状态。</summary>
-    [ToolFunction("列出所有已完成汇报的委托后端模块。返回 delegationId/delegationTypeId/reportTypeId/reportJson/childArchiveId/isReportContentDeleted。排除 HasReport=false（正在运行）的后端。")]
+    [ToolFunction("列出所有已完成汇报的委托后端模块。返回 delegationId/delegationTypeId/reportTypeId/reportJson/childArchiveId/reportContentState。reportContentState: None|Deleted|Overwritten。排除 HasReport=false（正在运行）的后端。")]
     public static ToolResult ListCompletedReports(
         ToolCallContext context = null!)
     {
@@ -273,7 +273,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             var backends = context.Agent.DelegationHandler!.GetBackends();
             var reports = backends
@@ -285,7 +285,8 @@ public static class CompressionTools
                     reportTypeId = b.ReportTypeId,
                     reportJson = b.ReportJson,
                     childArchiveId = b.ChildArchiveId,
-                    isReportContentDeleted = b.IsReportContentDeleted,
+                    reportContentState = b.ReportContentState.ToString(),
+                    reportSummaryHint = b.ReportSummaryHint,
                 })
                 .ToArray();
 
@@ -300,8 +301,8 @@ public static class CompressionTools
         }
     }
 
-    /// <summary>删除指定委托的汇报内容（标记为已压缩）。删除后上下文只保留元信息标记，不注入汇报原文。ReportJson 数据保留可恢复。</summary>
-    [ToolFunction("删除指定委托的汇报内容（标记为已压缩）。删除后上下文只保留元信息标记。删除前应用 UpsertHardInfo 记录关键结论。")]
+    /// <summary>删除指定委托的汇报内容（标记为已压缩）。删除后上下文只保留元信息标记，不注入汇报原文。ReportJson 数据保留可恢复。已覆盖（Overwritten）的汇报不能删除。</summary>
+    [ToolFunction("删除指定委托的汇报内容（标记为已压缩）。删除后上下文只保留元信息标记。删除前应用 UpsertHardInfo 记录关键结论。已覆盖（Overwritten）的汇报不能删除。")]
     public static ToolResult DeleteReportContent(
         [ToolParameter("委托 Id")] string delegationId,
         ToolCallContext context = null!)
@@ -310,7 +311,7 @@ public static class CompressionTools
         {
             var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
                 ?? throw new InvalidOperationException("CompressionModule 未注册");
-            cm.RequireActiveCompressionContext();
+            cm.RequireActiveContextMaintenanceContext();
 
             var backends = context.Agent.DelegationHandler!.GetBackends();
             var backend = backends.FirstOrDefault(b => b.DelegationId == delegationId)
@@ -319,13 +320,61 @@ public static class CompressionTools
             if (!backend.HasReport)
                 throw new InvalidOperationException($"委托 '{delegationId}' 尚未提交汇报（HasReport=false），不能删除汇报内容");
 
-            if (backend.IsReportContentDeleted)
+            // 互斥：已覆盖的汇报不能删除（I5 裁定，工具层校验）
+            if (backend.ReportContentState == ReportContentState.Overwritten)
+                return ToolResult.Error(context.ToolCallId,
+                    $"委托 '{delegationId}' 的汇报内容已被覆盖（Overwritten），不能再删除。");
+
+            if (backend.ReportContentState == ReportContentState.Deleted)
                 return ToolResult.Success(context.ToolCallId,
                     $$"""{"status":"already_deleted","delegationId":"{{delegationId}}"}""");
 
             backend.MarkReportContentDeleted();
             return ToolResult.Success(context.ToolCallId,
                 $$"""{"status":"success","delegationId":"{{delegationId}}","reportTypeId":"{{backend.ReportTypeId}}"}""");
+        }
+        catch (Exception ex)
+        {
+            return ToolResult.Error(context.ToolCallId, ex.Message);
+        }
+    }
+
+    /// <summary>覆盖指定委托的汇报内容为摘要（标记为已覆盖）。传入总结后的汇报 JSON 直接替换原文。已删除（Deleted）的汇报不能覆盖。</summary>
+    [ToolFunction("覆盖指定委托的汇报内容为摘要。传入总结后的汇报 JSON（delegationId + summarizedReportJson）直接替换原文，可附 summaryHint 说明压缩原因。已删除（Deleted）的汇报不能覆盖。")]
+    public static ToolResult OverwriteReportContent(
+        [ToolParameter("委托 Id")] string delegationId,
+        [ToolParameter("总结后的汇报内容（JSON）")] string summarizedReportJson,
+        [ToolParameter("压缩说明（可选）")] string? summaryHint = null,
+        ToolCallContext context = null!)
+    {
+        try
+        {
+            var cm = context.Agent.GetModules<CompressionModule>().FirstOrDefault()
+                ?? throw new InvalidOperationException("CompressionModule 未注册");
+            cm.RequireActiveContextMaintenanceContext();
+
+            var backends = context.Agent.DelegationHandler!.GetBackends();
+            var backend = backends.FirstOrDefault(b => b.DelegationId == delegationId)
+                ?? throw new InvalidOperationException($"未找到 DelegationId='{delegationId}' 的后端模块");
+
+            if (!backend.HasReport)
+                throw new InvalidOperationException($"委托 '{delegationId}' 尚未提交汇报（HasReport=false），不能覆盖汇报内容");
+
+            if (string.IsNullOrWhiteSpace(summarizedReportJson))
+                throw new InvalidOperationException("summarizedReportJson 不能为空。");
+
+            // 互斥：已删除的汇报不能覆盖
+            if (backend.ReportContentState == ReportContentState.Deleted)
+                return ToolResult.Error(context.ToolCallId,
+                    $"委托 '{delegationId}' 的汇报内容已被删除（Deleted），不能再覆盖。");
+
+            if (backend.ReportContentState == ReportContentState.Overwritten)
+                return ToolResult.Success(context.ToolCallId,
+                    $$"""{"status":"already_overwritten","delegationId":"{{delegationId}}"}""");
+
+            backend.OverwriteReportContent(summarizedReportJson, summaryHint);
+            return ToolResult.Success(context.ToolCallId,
+                $$"""{"status":"success","delegationId":"{{delegationId}}","reportTypeId":"{{backend.ReportTypeId}}","reportContentState":"Overwritten"}""");
         }
         catch (Exception ex)
         {

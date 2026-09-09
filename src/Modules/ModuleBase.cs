@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 
 using Orange.Ams.Bridges;
 using Orange.Ams.Serialization;
+using Orange.Ams.Tools;
 
 namespace Orange.Ams;
 
@@ -103,6 +104,23 @@ public abstract class ModuleBase : IModule, IArchiveSerializable
     /// 销毁回调——Agent.Destroy 时遍历所有模块调用。默认空实现，子类按需覆写释放自有资源。
     /// </summary>
     protected internal virtual void OnDestroy() { }
+
+    /// <summary>
+    /// 从所属 agent 删除自身（外部删除接口 <see cref="Orange.Ams.Editing.IExternallyDeletable"/> 的默认注销实现）。
+    /// 默认执行完整注销：上下文贡献者 + 工具可见性贡献者 + 从 Agent 容器移除。
+    /// 实现类 override 时先处理自身特有资源（如委托后端递归销毁子 agent），最后调用 <c>base.DeleteSelf()</c>。
+    /// </summary>
+    public virtual void DeleteSelf()
+    {
+        if (Owner is null)
+            return;
+
+        if (this is IContextContributor contextContributor)
+            Owner.ContextManager?.UnregisterContributor(contextContributor);
+        if (this is IToolVisibilityContributor visibilityContributor)
+            Owner.ToolRegistry?.UnregisterVisibilityContributor(visibilityContributor);
+        Owner.RemoveModule(this);
+    }
 
     // ═══════════════════════════════════════════
     //  归档读写（writer/reader 模式）

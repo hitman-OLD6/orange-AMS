@@ -33,7 +33,7 @@ public class RestoreStrategyTests
         var scanner = new ToolReflectionScanner(registry.Register);
         scanner.ScanType(typeof(DelegationTools));
 
-        var submitDelegation = registry.Get("ams_SubmitDelegation");
+        var submitDelegation = registry.Get("delegation_SubmitDelegation");
         Assert.NotNull(submitDelegation);
         Assert.Equal(RestoreStrategy.Delegation, submitDelegation!.RestoreStrategy);
     }

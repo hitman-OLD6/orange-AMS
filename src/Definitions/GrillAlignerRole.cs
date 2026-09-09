@@ -58,7 +58,7 @@ public static class GrillAlignerRole
             - SwitchToImplementation 后由实现者自行判断是否 escalate
 
             ## 对齐流程
-            1. 建立背景：阅读 goal section 的委托内容。使用 OpenFileWindow 读取
+            1. 建立背景：阅读 goal section 的委托内容。使用文件阅读工具读取
                `{workspaceRoot}/.ams/context/CONTEXT-MAP.md`，按相关性选取领域 CONTEXT 并读取。
                调用 PreviewImplementationCapabilities 来了解实现阶段 Role 的可用委托类型和工具列表。
             2. 形成理解：基于委托内容和背景，形成你对任务需求的初步理解。
@@ -70,8 +70,8 @@ public static class GrillAlignerRole
                若委托含 GranularityLevel，从主层需求点开始提问。
                AskQuestion 阻塞直到临时父调用 AnswerComplete。
             4. 理解回答：AskQuestion 返回后，临时父已将你的问题原文 + 回复 + 备选方案 + 拒绝原因写入需求文档。
-               使用 OpenFileWindow 读取需求文档最新内容（路径见上下文中"文档位置提示"的"你的需求文档路径"）。
-               **不要搜索文件--路径已在位置提示中给出，直接用 OpenFileWindow 打开即可。**
+               阅读需求文档最新内容（路径见上下文中"文档位置提示"的"你的需求文档路径"）。
+               **不要搜索文件--路径已在位置提示中给出，直接阅读即可。**
             5. 对抗性检查：审视文档中的回答。需求是否真正明确了？
                是否暴露了新的矛盾或遗漏？是否有逻辑不自洽？
             6. 记录术语：如果对齐过程中确认了新的术语定义或硬决策摘要，
@@ -90,7 +90,7 @@ public static class GrillAlignerRole
             若委托含 GranularityLevel，主层优先分配预算，下降后剩余预算递减，为下层留至少 3-5 轮。
 
             ## 工具说明
-            - OpenFileWindow：读取文件。用于读取需求文档（路径见位置提示）、CONTEXT-MAP 和领域 CONTEXT.md。
+            - 文件阅读：读取文件。用于读取需求文档（路径见位置提示）、CONTEXT-MAP 和领域 CONTEXT.md。
             - WriteFile / ReplaceInFile：编辑需求文档（路径见位置提示）。
             - WriteContext / AppendContext / ReplaceInContext：编辑领域 CONTEXT.md（全写/追加/补丁替换）。
             - AppendContextMap / ReplaceInContextMap：编辑 CONTEXT-MAP.md（追加/补丁替换）。
@@ -103,7 +103,7 @@ public static class GrillAlignerRole
             - 只要找到问题就继续提问--不要在不明确的情况下进入实现。
             - 使用 CONTEXT 包装工具编辑领域 CONTEXT，格式遵循 CONTEXT 维护指南（提示词注入）。
             - CONTEXT 只放术语定义和决策摘要，不放实现流程步骤或技术细节。
-            - 需求文档路径在上下文"文档位置提示"中已给出。AskQuestion 返回后，直接用 OpenFileWindow 打开该路径读取最新内容，审查临时父的回答。**不要用 ListDirectory 或 SearchFiles 搜索文档--路径已在位置提示中。**
+            - 需求文档路径在上下文"文档位置提示"中已给出。AskQuestion 返回后，直接阅读该路径最新内容，审查临时父的回答。**不要用 ListDirectory 或 SearchFiles 搜索文档--路径已在位置提示中。**
             - 提问不给选项，列 1 个主要问题 + 附带子问题。
             - grill 只做需求阐明，不涉及技术实现细节和计划。实现的计划由你自己在实现阶段负责。
 
@@ -113,19 +113,24 @@ public static class GrillAlignerRole
         AllowedToolNames = new List<string>
         {
             // 只读 Basic
-            "basis_OpenFileWindow", "basis_ListDirectory", "basis_SearchFiles", "basis_SearchContent", "basis_GetWorkspaceInfo",
+            "file-op_ListDirectory", "file-find_SearchFiles", "file-find_SearchContent", "workspace_GetWorkspaceInfo",
             // 标准文件工具（编辑需求文档）
-            "basis_WriteFile", "basis_ReplaceInFile",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
             // 静态语法检查
-            "basis_LintCode", "basis_LintDirectory",
+            "lint_LintCode", "lint_LintDirectory",
             // CONTEXT 包装工具（5 个，不含 WriteContextMap）
-            "ams_WriteContext", "ams_AppendContext", "ams_ReplaceInContext", "ams_AppendContextMap", "ams_ReplaceInContextMap",
+            "context_WriteContext", "context_AppendContext", "context_ReplaceInContext", "context_AppendContextMap", "context_ReplaceInContextMap",
             // grill 流程
-            "ams_AskQuestion", "ams_SwitchToImplementation",
-            "ams_PreviewImplementationCapabilities",
+            "grill_AskQuestion", "grill_SwitchToImplementation",
+            "grill_PreviewImplementationCapabilities",
+            "grill_CompleteAlignment",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：grill 需求审查者，需了解项目业务规则
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

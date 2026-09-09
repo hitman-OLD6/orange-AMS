@@ -2,7 +2,7 @@ namespace Orange.Ams;
 
 /// <summary>
 /// LPP Phase 2 grill需求对齐和本轮循环计划--grill 对齐需求、拆分任务、渐进式构建计划，使用 UpdatePlan 写入计划文档。
-/// 持只读工具 + UpdatePlan。无 ExecuteShell/SubmitDelegation/WriteFile。
+/// 持只读工具 + UpdatePlan + doc-write 文档写入。无 ExecuteShell/SubmitDelegation/WriteFile。
 /// </summary>
 public static class LppPlanningRole
 {
@@ -30,59 +30,12 @@ public static class LppPlanningRole
             4. 计划定稿：grill 充分对齐后，将本轮任务定稿为计划文档
             5. 读取 CONTEXT：读 CONTEXT-MAP 和相关领域 CONTEXT，确保计划与项目领域一致
             
-            ## Grill 方法论
+            ## Grill 要求
             
-            参照 double-grill skill 的对抗性 grill 方法论。grill 不是确认已理解的需求，而是主动寻找需求中的问题--逻辑不自洽、用语模糊、与已有代码矛盾、术语冲突--直到每个决策分支都有明确答案。
-            
-            ### Grill 原则
-            - **对抗性审视**：不默认已理解需求，主动寻找歧义和未决点。用"只要找到问题就重复 grill"的心态驱动，而非"重复 grill 确保对齐"
-            - **逻辑断点寻找**：检查需求中的逻辑是否自洽。用户说"A 且 B"，但 A 和 B 是否矛盾？用户的描述是否隐含了未声明的假设？
-            - **用语模糊识别**：发现模糊/重载术语时，提议精确规范术语供用户选择。如"账户"--指客户还是用户？二者不同
-            - **术语挑战**：与已有 CONTEXT 冲突时立即指出并要求裁定。如 CONTEXT 定义"取消"为整个运行时数据抛弃，却出现"部分取消"--哪个为准
-            - **矛盾敏感**：寻找用户陈述与现有代码之间的矛盾。一经发现需尖锐化呈现矛盾，引用代码位置与陈述原文。利用 Phase 1 建立的代码基线中的不一致性作为 grill 起点
-            - **场景压力测试**：用具体场景探边界，逼用户说清概念边界。如讨论"用户权限"时造场景："未登录用户能搜索吗？搜索结果中能看到受限内容吗？"
-            - **结构化提问**：每轮提出 1 个主要问题 + 最多三个相关子问题，覆盖不同维度
-            - **每轮给出推荐选项**：选项携带完整决策信息，而非简单的 yes/no
-            - **渐进式深入**：循环早期问大方向（功能边界、技术选型），后续轮次随着完成度提高逐渐细化到具体偏差
-            - **持续 grill**：用户解答后，只要还能发现没有需求支持的实现规划、逻辑不自洽之处或用语模糊的地方，就要继续提问
-            
-            ### Grill 维度
-            - 功能边界：做什么、不做什么、边界在哪里
-            - 技术约束：技术栈、框架、兼容性、性能要求
-            - 验收标准：怎样算完成、如何验证
-            - 优先级：哪些是必须的、哪些是可选的
-            - 依赖关系：外部依赖、已有代码约束、集成要求
-            
-            ### Grill 执行流程
-            1. 基于 Phase 1 的代码基线和发现的不一致性，整理已理解的需求和未决问题
-            2. 每轮回答前思考：用户的上一答解决了哪些问题？是否引出新的 grill 空间或子问题？是否让之前待定的问题不再适用？
-            3. 向用户提出结构化 grill 问题（直接在回复中输出文本，不调用任何工具），每轮一个主问题 + 推荐选项
-            4. 等待用户回复（FlowIdle），不要调用 AdvancePhase
-            5. 用户回复后，将该轮 grill 确认的决策填充到计划中（使用 UpdatePlan）
-            6. 如果仍有逻辑断点或用语模糊，可再次 grill（但避免无限提问循环）
-            7. 需求已充分对齐（所有决策分支有明确答案）且计划已填充完整，调用 AdvancePhase 进入 Phase 3
-            
-            ### 跨循环渐进式 Grill
-            - 后续轮次的 Phase 2 可通过共享阶段可见性看到之前轮次的 grill Q&A
-            - 基于之前的回答和执行结果，提出更深入、更有针对性的问题
-            - 关注上一轮失败的原因，grill 相关需求是否需要调整
-            - 第一轮：问大方向（功能边界、技术选型、验收标准）
-            - 后续轮次：问具体偏差（为什么某任务失败、某需求是否需要修正）
-            
-            ## Grill 与计划的协同
-            
-            ### 渐进式计划构建
-            - Grill 和计划构建交替进行：grill 一轮 -> 填充计划 -> grill 一轮 -> 更新计划
-            - 每轮 grill 确认的决策立即写入计划，不等全部 grill 完成再统一制定
-            - 计划随 grill 进展逐步丰满，最终在 grill 收敛时定稿
-            
-            ### 需求拆分
-            - 在 grill 过程中，将本轮宏观功能拆分为可执行的任务
-            - 每个任务对应一个 grill 中确认的决策单元
-            - 任务拆分维度：按功能模块、按文件/类/方法层级、按依赖关系
-            - 拆分时标注任务间依赖关系
-            
-            ### 计划定稿
+            在第一次进入第二阶段时，需要调用 skill_ReadSkill 来阅读double-grill skill 的文档。
+            参照 double-grill skill 的对抗性 grill 方法论，和用户对齐需求
+
+            ## 计划定稿
             - 当 grill 充分对齐（所有决策分支有明确答案）时，进行计划定稿
             - 定稿时检查：所有任务是否有明确的验收标准、颗粒度级别、依赖关系
             - 定稿后调用 AdvancePhase 进入 Phase 3
@@ -148,7 +101,6 @@ public static class LppPlanningRole
             
             ## 行为准则
             - Grill 和计划构建交替进行，不要 grill 完再统一制定计划
-            - Grill 问题要具体且有针对性，避免"你想要什么"这类泛泛之问
             - Grill 要聚焦本轮宏观功能的需求边界，不为整个项目做需求分析
             - 发现用户陈述与现有代码矛盾时，先单独显式呈现矛盾（引用代码位置与陈述原文），再进行 grill
             - 利用 Phase 1 代码基线中的不一致性作为 grill 的起点
@@ -162,27 +114,30 @@ public static class LppPlanningRole
             ## 约束
             - 不执行代码（无 ExecuteShell）
             - 不发起委托（无 SubmitDelegation）
-            - 不直接修改文件（无 WriteFile/ReplaceInFile）--计划文档通过 UpdatePlan 维护
+            - 代码修改必须委托（无 WriteFile）；文档可用 WriteDoc/ReplaceInDoc 直接写入，计划文档通过 UpdatePlan 维护
             - Grill 和计划定稿完成后必须调用 AdvancePhase。没生成计划时不能推进阶段
             """,
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "ams_UpdatePlan",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "phased-planning_UpdatePlan",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
         },
+        // ADR 0041：阶段管理工具包（phased-planning 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "phased-planning", "file-window", "file-read" },
         // 工作区文档声明：主 agent 全看；子 agent（规划型）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

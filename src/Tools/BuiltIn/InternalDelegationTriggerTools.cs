@@ -8,12 +8,12 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 内部委托触发工具集--内置静态工具类。
 /// 经 ToolReflectionScanner.ScanType 注册。可见性经 AllowedToolNames 白名单授权（debug Role 配置触发 tool 名）。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("internal-delegation")]
 public static class InternalDelegationTriggerTools
 {
     /// <summary>
     /// 发起内部委托，切换到目标 role 执行。不阻塞（不 await handle.ReportTask）。
-    /// 经 DelegationHandler.CreateBackend 创建后端 + 投递 RoleSwitchSignal 切目标 role。
+    /// 经 DelegationHandler.CreateBackend 创建后端 + 同步 SwitchRole 切目标 role。
     /// </summary>
     [ToolFunction("发起内部委托，切换到目标 role 执行。不阻塞。")]
     public static ToolResult RequestInternalDelegation(
@@ -39,12 +39,12 @@ public static class InternalDelegationTriggerTools
                 return ToolResult.Error(context.ToolCallId,
                     $"委托类型 '{delegationType}' 的后端不是内部委托后端");
 
-            // 同步设置 OriginRoleId（在 PostSignal 之前，消除 Task.Run 竞态）
+            // 同步设置 OriginRoleId（在切 role 之前，消除 Task.Run 竞态）
             ibm.OriginRoleId = context.Agent.Role?.RoleId ?? "";
             ibm.IsActive = true;
 
-            // 投递 RoleSwitchSignal 切目标 role
-            context.Agent.AgentFlow?.PostSignal(new RoleSwitchSignal(ibm.TargetRoleId));
+            // 工具内直接 SwitchRole（R9：role 切换是工具执行的同步副作用）
+            context.Agent.Role!.RoleSwitchSystem!.SwitchRole(ibm.TargetRoleId);
 
             // 立即返回（不 await handle.ReportTask）
             var resultJson = JsonSerializer.Serialize(new

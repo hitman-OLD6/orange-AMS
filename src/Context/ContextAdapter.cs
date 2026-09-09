@@ -24,40 +24,25 @@ public static class ContextAdapter
     {
         var messages = FoldMessages(container.ToMessages());
 
-        // 工具 Schema 后置模式（ADR 0039）
-        IReadOnlyList<ToolFunction>? tools;
-        if (agent.Config!.UseToolCatalog)
+        // S8 防御校验（grill/context-section-ordering）：system 消息必须唯一且为首条（DeepSeek V4 约束）。
+        // 0 条 system（如 InstructionModule InjectionMode=None 对齐阶段）不校验；>1 条或非首条立即抛异常，
+        // 快速暴露 section 排列/注入回归，而非等 API 400。
+        var systemCount = messages.Count(m => m.Author == AuthorRole.System);
+        if (systemCount > 1)
         {
-            // 后置模式：tools 数组只含包装工具，真实 schema 以 catalog 消息注入
-            var catalogProvider = agent.ToolRegistry?.RegistrySystem as IToolCatalogProvider;
-            var catalog = catalogProvider?.BuildCatalog() ?? string.Empty;
-            if (!string.IsNullOrEmpty(catalog))
-            {
-                // 有可见工具：tools = [wrapper]，catalog 消息追加到 messages 末尾
-                tools = new[] { WrapperToolFunction.Instance };
-
-                var catalogMsg = new Message(
-                    Guid.NewGuid().ToString("N"),
-                    AuthorRole.User,
-                    new[] { new Fragment(Guid.NewGuid().ToString("N"), catalog) });
-                catalogMsg.Tags.Add("tool-catalog");
-
-                var messagesWithCatalog = new List<Message>(messages) { catalogMsg };
-                messages = messagesWithCatalog;
-            }
-            else
-            {
-                // 无可见工具：tools = null，不追加 catalog
-                tools = null;
-            }
+            throw new InvalidOperationException(
+                $"[ContextAdapter] system 消息不唯一（{systemCount} 条）——section 排列或注入回归，请检查 grill/context-section-ordering 实现。");
         }
-        else
+        if (systemCount == 1 && messages[0].Author != AuthorRole.System)
         {
-            // 旧路径：tools 数组直接传真实 schema
-            tools = agent.ToolRegistry!.RegistrySystem?.GetVisibleTools();
-            if (tools is { Count: 0 })
-                tools = null;
+            throw new InvalidOperationException(
+                "[ContextAdapter] system 消息不在 messages 首位——section 排列或注入回归，请检查 grill/context-section-ordering 实现。");
         }
+
+        // tools 数组直接传真实 schema（wrapper 方案 ADR 0039 已废弃；工具表缓存于 ToolRegistrySystem，低频事件时重建）
+        IReadOnlyList<ToolFunction>? tools = agent.ToolRegistry!.RegistrySystem?.GetVisibleTools();
+        if (tools is { Count: 0 })
+            tools = null;
 
         // 从 AiServiceModule 取 RequestOptions
         var options = agent.AiService!.RequestOptions;

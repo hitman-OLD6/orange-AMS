@@ -6,7 +6,7 @@ AMS 架构中工具调用自建体系的术语定义。涵盖工具注册表、�
 
 **工具分类（注册维度）**：
 工具按注册来源分为三类：
-1. **框架级全局静态工具**：框架必选提供的工具（`BasicTools`/`DelegationTools`/`WebTools` 等），由 [框架全局注册表](#框架全局注册表frameworktoolregistry) 统一持有 `ToolFunction` 实例，Agent 构造时经 `LoadFrameworkTools()` 全量拉取到 `ToolRegistryModule`（不做白名单过滤）。`ToolFunction` 实例无状态，跨 Agent 共享。调用合法性由 [工具可见性](#工具可见性贡献机制) 机制检查。
+1. **框架级全局静态工具**：框架必选提供的工具（ADR 0041 拆包后的细粒度工具包：`file-window`/`file-read`/`file-op`/`file-find`/`workspace`/`shell`/`delegation`/`grill` 等，原 `basis`/`ams` 大包已拆分），由 [框架全局注册表](#框架全局注册表frameworktoolregistry) 统一持有 `ToolFunction` 实例，Agent 构造时经 `LoadFrameworkTools()` 全量拉取到 `ToolRegistryModule`（不做白名单过滤）。`ToolFunction` 实例无状态，跨 Agent 共享。调用合法性由 [工具可见性](#工具可见性贡献机制) 机制检查。
 2. **Agent 级动态工具**：运行时按需注册到特定 Agent 的工具（主要是 `McpToolAdapter`），存储在 `McpConnectionModule`，不注册到 `ToolRegistryModule`。由 `McpLoader` 控制注册/注销。
 3. **包装工具**：方法体内部调用 1/2 类工具的工具，存储在 `DynamicToolModule`。由 MCP 相关逻辑控制注册。具体范围待定（先留骨架）。
 
@@ -29,10 +29,10 @@ AMS 架构中工具调用自建体系的术语定义。涵盖工具注册表、�
 - **无 RemoveLayer**--layer 不手动移除，随 agent 实例销毁
 - 数据维护方法在模块内，业务逻辑在附着的 System 中
 
-**ToolRegistryModule 附着的 System 清单**（三个 System 职责正交）：
+**ToolRegistryModule 附着的 System 清单**（两个 System 职责正交）：
 - **ToolRegistrySystem**：可见性聚合（遍历贡献者取并集）+ 工具查询出口。`GetRawVisibleTools` 遍历所有 provider 聚合工具集（`GetAllToolsFromAllProviders`），再走白名单/黑名单过滤。触发时机：`ContextBuildSystem` 构建管线最后一步通过 `ContextAdapter` 拉取可见工具集时。
-- **ToolExecutionSystem**：工具执行全流程 + 三段式错误处理 + 统一错误捕获 + layer 完成信号投递。工具查找经 `GetToolFromAnyProvider`（跨所有 provider 匹配）。触发时机：`ReplyParseSystem` 解析出 tool_call、创建 Handle 并注册后触发。阻塞 layer 完成时投递 `LayerCompleteSignal`，唤醒判定由 `RunFlowSystem` 检查 `_isFlowIdle` 决定（ADR 0026）。
-- **ToolReflectionScanner**：反射扫描带 `[ToolFunction]` 的方法->构造 `ToolFunctionFromMethod`->注册。独立工具类（不继承 `SystemBase`），不附着任何模块。构造函数接收 `Action<ToolFunction>` 回调，可注册到 `FrameworkToolRegistry.Register`（框架启动）或 `ToolRegistryModule.Register`（测试手动扫描）。
+- **ToolExecutionSystem**：工具执行全流程 + 三段式错误处理 + 统一错误捕获 + layer 完成信号投递。工具查找经 `GetToolFromAnyProvider`（跨所有 provider 匹配）。触发时机：`ReplyParseSystem` 解析出 tool_call、创建 Handle 并注册后触发。阻塞 layer 完成时投递 `LayerCompleteSignal`，唤醒判定由 `RunFlowSystem` 检查 `FlowState` 决定（ADR 0026）。
+- **ToolReflectionScanner**：反射扫描带 `[ToolFunction]` 的方法->构造 `ToolFunctionFromMethod`->注册。**独立工具类（非 System，不继承 `SystemBase`）**，不附着任何模块。构造函数接收 `Action<ToolFunction>` 回调，可注册到 `FrameworkToolRegistry.Register`（框架启动）或 `ToolRegistryModule.Register`（测试手动扫描）。
 
 ## 工具可见性贡献机制
 
@@ -49,7 +49,34 @@ ToolRegistryModule 是工具可见性贡献者的唯一注册表，也是 provid
 - **API 请求构建流程**：构建 API 请求时，`ToolRegistrySystem` 遍历所有已注册的 `IToolVisibilityContributor`，聚合可见工具名集合（白名单并集 - 黑名单并集），从所有 provider 聚合的工具集中匹配对应的 `ToolFunction` 集合，交给 `ContextAdapter` 序列化注入到 API 请求。
 
 **工具可见性聚合策略**：
-白名单并集 - 黑名单并集模式--基线默认全不可见，可见集 = 所有 `IToolVisibilityContributor` 白名单的并集，减去所有贡献者黑名单的并集。空集贡献 = 不贡献（弃权），非空集 = 叠加。黑名单空集 = 不排除任何工具（弃权）；黑名单非空 = 从白名单并集中删除黑名单中出现的工具名。黑名单为全局跨贡献者排除--任一贡献者的黑名单可排除其他贡献者白名单贡献的工具；同名工具黑名单优先级高于白名单（黑名单胜出）。`RoleModule` 贡献 `AllowedToolNames` 作基线白名单（Role 允许的工具对该 Agent 可见），`ConversationModule` 不再贡献工具（简化模型已封存 `async_exec`），`FileWindowModule`/`DelegationBackendModule` 叠加贡献各自门控工具。无贡献者 -> 空集（无可见工具）。
+白名单并集 - 黑名单并集模式--基线默认全不可见，可见集 = 所有 `IToolVisibilityContributor` 白名单的并集，减去所有贡献者黑名单的并集。空集贡献 = 不贡献（弃权），非空集 = 叠加。黑名单空集 = 不排除任何工具（弃权）；黑名单非空 = 从白名单并集中删除黑名单中出现的工具名。黑名单为全局跨贡献者排除--任一贡献者的黑名单可排除其他贡献者白名单贡献的工具；同名工具黑名单优先级高于白名单（黑名单胜出）。ADR 0041 收紧动态许可后，可见性贡献者收窄为四类：`RoleModule`（[Role 三白名单并集](#role-三白名单并集role-whitelist-union) 作基线白名单）、`McpConnectionModule`/`DynamicToolModule`（MCP/动态包，provider 变更驱动）、`ReportExtractionModule`（[工具没收](#工具没收tool-confiscation) 黑名单）。原状态门控贡献者（FileWindow/FileHistory/委托/阶段/grill/skill/模态等）全部静态化移除。无贡献者 -> 空集（无可见工具）。
+
+**动态工具静态化（Dynamic Tool Staticization）**：
+ADR 0041（2026-08-09）架构决策——将不必要的动态 tool 注入更换为"不变的 tool 表"。`ToolRegistrySystem.GetVisibleTools()` 首次构建后缓存，之后每轮直接返回缓存；仅低频失效事件重建：Role 切换、MCP/provider 注册/注销、动态包加载、工具没收激活/解除、工具注册/注销。状态门控贡献者导致的 tools 数组每轮变化（缓存命中率降至约 75%）被消除。
+_Avoid_: 动态工具注入（激进方案，注意力收益有限、缓存率低）
+
+**工具包拆分（Tool Package Splitting）**：
+ADR 0041 物理拆包——原 `basis`/`ams` 大包按功能拆为细粒度工具包（`file-window`/`file-read`/`file-find`/`file-op`/`workspace`/`shell`/`lint`/`modality`/`attachment`/`workspace-doc`/`doc-write`/`web`/`uitest`/`compression`/`file-history`/`grill`/`context`/`skill`/`phased-planning`/`mcp`/`package`/`reflection`/`dev-guide`）。工具全名 = `{新包名}_{toolId}`，全名变更无旧名兼容映射（破坏性更新）。机制必需工具（`delegation`/`internal-delegation`）由引擎无条件注册，不随版本声明（不在 EngineToolCatalog/manifest）。
+
+**阅读工具二次拆包（2026-08-28）**：
+原 `file-read` 包（文件窗口三工具）二次拆分：窗口三工具（`OpenFileWindow`/`AdjustFileWindow`/`CloseFileWindow`）迁入新包 `file-window`；`file-read` 重新定义为 [直接阅读工具](#直接阅读工具direct-read-tool)。role 同时声明 `file-window` + `file-read` 两个包，由 [文件窗口启用开关](#文件窗口启用开关enablefilewindow) 二选一启用、排除另一个。破坏性改名，无旧名兼容映射，JSON 由 C# 自动生成，不考虑任何旧归档。
+
+**直接阅读工具（Direct Read Tool）**：
+`file-read` 包的传统文件阅读工具（`ReadFile`）——以 tool 返回值形式返回文件内容（`{ path, startLine, endLine, totalLines, content }`，content 无行号标记），不创建 [FileWindowModule](#filewindowmodule文件阅读窗口模块)、不注入上下文、不追踪文件变更。与 FileWindowModule 的窗口注入机制互为替代，由 [文件窗口启用开关](#文件窗口启用开关enablefilewindow) 二选一。
+_Avoid_: 直接读（口语化）、传统读（泛义）
+
+**文件窗口启用开关（enableFileWindow）**：
+`ConfigModule` 上的 bool 配置（默认 false），控制"窗口化 vs 直接阅读"二选一：true 启用 `file-window` 包（窗口）、排除 `file-read` 包；false 反之。agent 新建时冻结到 `ToolRegistryModule.FileWindowEnabled`，agent 生命周期内不变（记入归档），不随配置 reload 变化——保证 tools 数组稳定（缓存命中率）。
+_Avoid_: 窗口开关（口语化）
+
+**Role 三白名单并集（Role Whitelist Union）**：
+`RoleDefinition` 的可见工具声明三路并集：`AllowedToolNames`（单工具全名）∪ `AllowedPackages` 展开（声明的工具包内全部工具）∪ `AllowedTags` 展开（标签→包→工具）。展开结果缓存于 `RoleModule`（ApplyRole 时失效），工具表缓存失效由 `RoleSwitchSystem` 切换时联动。静态化门控工具拆入对应包后由 Role 声明包获得常驻可见性，不适用状态调用靠工具内部校验返回错误。
+
+**per-Agent 工具表缓存（Per-Agent Tool Table Cache）**：
+ADR 0041 工具表缓存——`ToolRegistrySystem` 持有 `_visibleToolsCache`（可见工具列表），首次请求构建，`InvalidateVisibleToolsCache()` 由 `ToolRegistryModule`（工具注册/注销、provider 注册/注销、可见性贡献者注册/注销时自动调用）与外部（`RoleModule.ApplyRole` Role 切换、`ReportExtractionModule.Activate` 工具没收）触发重建。保证 tools 数组在 agent 生命周期内稳定，provider 侧 conversation 前缀缓存不被工具状态变化击穿。
+
+**工具没收（Tool Confiscation）**：
+委托超时宽限期（ReportExtractionModule）激活时，黑名单没收全部工具仅留 `delegation_SubmitReport`，强制被委托 agent 立即汇报。ADR 0041 下作为合法低频失效事件触发工具表缓存重建（否则黑名单不生效）。术语详述见 `CONTEXT-delegation.md`。
 
 **工具分区（Tool Partition）**：
 工具可见性域的分组概念--工具按分区组织，Role 通过声明使用的分区获得该分区下全部工具的可见性。与已废弃的上下文"分区（partition）"无关，与上下文构建域的"section"分属不同域（工具可见性域 vs 上下文构建域）。工具分区是工具的可见性分组单位，不是上下文分段。
@@ -72,22 +99,28 @@ sealed 数据类，字段 `Name`/`Description`/`Type`/`IsRequired`/`JsonSchema`�
 **工具调用内容模型**：
 工具调用记录和结果**不**作为独立 `ContainerEntry`，而是作为独立 `Message` 放在同一个 `ContainerEntry` 里（与助手消息一起，1+2N 配对）。对话历史模块内部用 `ConversationRecord` 子类分类（`ToolCallRecord`/`ToolResultRecord`），容器内用 sealed `Message` + 标签区分。详见 `Context/CONTEXT.md`。
 
-**历史参数截断（History Argument Truncation）**：
-`ToolFunction` 的可选行为（特性 `TruncateArgumentsInHistory`，`int`，默认 0=不截断）：上下文构建时，已标注工具的历史 `ToolCallRecord` 副本对 `ArgumentsJson` 递归处理每个字符串值--字符长度 >= 2L 时保留首尾各 L 字符、中间以 `[...省略 N 字...]` 替代（N=原长度-2L，L 为特性值），长度 < 2L 不动；重组为合法 JSON。原始记录保留全文供读档恢复。目的：避免大参数膨胀对话历史，同时保持参数 JSON 合法可用，不污染 LLM 的参数范例。
+**历史参数截断（History Argument Truncation）**（已废弃，2026-08-13）：
+~~`ToolFunction` 的可选行为（特性 `TruncateArgumentsInHistory`，`int`，默认 0=不截断）：上下文构建时，已标注工具的历史 `ToolCallRecord` 副本对 `ArgumentsJson` 递归处理每个字符串值--字符长度 >= 2L 时保留首尾各 L 字符、中间以 `[...省略 N 字...]` 替代（N=原长度-2L，L 为特性值），长度 < 2L 不动；重组为合法 JSON。原始记录保留全文供读档恢复。~~已由 [滚动保留结果](#滚动保留结果history-retention) 替代。替代原因：agent 绝对相信截断后的 tool 调用记录，把残缺参数当真实参数范例，对上下文认知造成极大损害。字段 `TruncateArgumentsInHistory` 与 `ArgumentTruncator` 已删除。
 _Avoid_: 历史参数省略（旧机制 `OmitArgumentsInHistory`，整体替换为占位提示文本，已废弃）
+
+**滚动保留结果（History Retention）**：
+`ToolFunction` 的可选行为（特性 `HistoryRetentionCount`，`int`，默认 0=不限制）：上下文构建时，已标注工具的历史 `ToolCallRecord` 按 tool 独立滚动窗口--统计该工具在对话历史中的全部调用次数，超过保留个数的部分，最旧的调用（`ToolCallRecord` + 配对 `ToolResultRecord` 成对）在上下文视图中**替换为固定占位**（保留原始 `Id`/`ToolCallId`/`FunctionName`/`Status`，仅 `ArgumentsJson`/`ResultJson` 替换为固定常量，不删除、不改变消息位置），其余调用与正文（`AssistantRecord`）完整保留、不截断。原始记录保留全文供读档恢复与 UI 显示。目的：避免大参数/高频工具膨胀对话历史，同时保证永久区 token 序列稳定（占位 content 固定，后续条目不移位，前缀缓存不被屏蔽删除破坏）。
+_Avoid_: 历史参数截断（旧机制 `TruncateArgumentsInHistory`，已废弃）
 
 ## 工具 Schema 后置模式
 
+> **已废弃（2026-08-09，superseded by ADR 0041 动态工具静态化）**：wrapper 方案效果很差（注意力提升有限、缓存率低、LLM 从文本 catalog 提取 schema 正确率下降）。tools 数组改回直接传真实 schema，工具表缓存于 `ToolRegistrySystem`。以下术语保留供历史追溯。
+
 **工具 Schema 后置模式（Tool Schema Post-Position Mode）**：
-工具调用的一种可选模式，由 `ConfigModule` 上的 bool 配置项控制（默认 false）。启用时，API 请求的 `tools` 数组中只放一个 [包装工具](#包装工具wrapper-tool)，真实工具的 schema 以 [工具目录](#工具目录tool-catalog) 消息形式追加在对话历史之后。目的是提升 LLM 缓存命中率--tool 可见性变化时只影响尾部 catalog 消息，conversation 前缀缓存不受影响。不启用时走原生 function calling 路径（tools 数组直接传真实 schema），行为不变。
+已废弃。曾为工具调用的一种可选模式，由 `ConfigModule` 上的 bool 配置项控制（默认 false）。启用时，API 请求的 `tools` 数组中只放一个 [包装工具](#包装工具wrapper-tool)，真实工具的 schema 以 [工具目录](#工具目录tool-catalog) 消息形式追加在对话历史之后。不启用时走原生 function calling 路径（tools 数组直接传真实 schema）。
 _Avoid_: tool catalog 模式（口语化，正式名为工具 Schema 后置模式）
 
 **包装工具（Wrapper Tool）**：
-[工具 Schema 后置模式](#工具-schema-后置模式tool-schema-post-position-mode) 启用时，API 请求 `tools` 数组中唯一的工具。名称为 `call_tool`，参数为 `{toolid: string, arguments: object}`--`toolid` 指定真实工具名，`arguments` 为直接传入真实工具的顶层 JSON 对象（与常规 tool 调用一致，非 JSON 字符串）。`ReplyParseSystem` 解包后提取 `toolid` 作为真实工具名、`arguments` 作为真实参数，路由到真实工具执行。LLM 产生的 tool_call function name 为 `call_tool`，但对话历史中 FoldMessages 后写真实工具名（非 `call_tool`）。
+已废弃（代码 `#if false` 封存于 `WrapperToolFunction.cs`）。曾为 [工具 Schema 后置模式](#工具-schema-后置模式tool-schema-post-position-mode) 启用时 API 请求 `tools` 数组中唯一的工具，名称 `call_tool`，参数 `{toolid, arguments}`。
 _Avoid_: 代理工具（proxy tool，语义偏差）
 
 **工具目录（Tool Catalog）**：
-[工具 Schema 后置模式](#工具-schema-后置模式tool-schema-post-position-mode) 启用时，以 user 角色消息追加在对话历史之后的真实工具参考信息。内容包含：使用说明（如何通过 `call_tool` 调用工具，`arguments` 直接输入顶层 JSON 对象）+ 可见工具的完整 OpenAI function schema JSON 列表 + 末尾提示"无需回复此消息"。由新接口 `IToolCatalogProvider`（`ToolRegistrySystem` 实现，`ContextAdapter` 调用）构建。不包含 [包装工具](#包装工具wrapper-tool) 自身的 schema。无可见工具时不追加。每轮请求动态构建，不归档、不走 section 机制、不走 `IContextContributor` 管线。
+已废弃。曾为 [工具 Schema 后置模式](#工具-schema-后置模式tool-schema-post-position-mode) 启用时，以 user 角色消息追加在对话历史之后的真实工具参考信息，由接口 `IToolCatalogProvider`（`ToolRegistrySystem` 实现）构建。
 _Avoid_: 工具列表（过于宽泛）
 
 ## Schema 推导
@@ -121,7 +154,7 @@ _Avoid_: 工具列表（过于宽泛）
 4. `ReplyParseSystem` 为每个 tool_call 创建 `ToolCallHandle`（内含 TCS + 超时 CTS），注册到 `ToolRegistryModule.RegisterToolCall(layerId, toolCallId, handle)`
 5. `ReplyParseSystem` 触发 `ToolExecutionSystem`（附着在 `ToolRegistryModule`），调用 `ExecuteLayer(layerId, agent)`（fire-and-forget，无 ct 参数--ct 在 Handle 内）
 6. `ToolExecutionSystem` 对每个 Handle 并发执行（fire-and-forget）：(a) 从 Handle 提取 `FunctionName`/`ArgumentsJson`；(b) 经 `GetToolFromAnyProvider` 跨所有 provider 查 `ToolFunction`；(c) 反序列化 `ArgumentsJson` -> 参数字典；(d) 构造 `ToolCallContext`；(e) 【执行阶段】try 调用 `InvokeAsync`，catch 异常转 `ToolResult(Status=Error)`；(f) 构造 `ToolResult`；(g) 【后执行阶段】**更新** `ParseResultEntry` 中的 `ToolResultRecord`（pending->final，异常记录不崩溃）；(h) `Handle.TCS.SetResult(toolResult)`
-7. `ToolExecutionSystem` 更新信号投递（`ExecuteHandleAndCheckWakeAsync` 第二段，ADR 0026）：Handle 完成后递增 layer 的 `CompletedCount`，当 `CompletedCount == TotalCount && !IsAsync` 时投递 `LayerCompleteSignal`（携带 `LayerId`）到 `AgentFlowModule` 的 Channel -> `RunFlowSystem` 检查 `_isFlowIdle` 判定是否触发新一轮
+7. `ToolExecutionSystem` 更新信号投递（`ExecuteHandleAndCheckWakeAsync` 第二段，ADR 0026）：Handle 完成后递增 layer 的 `CompletedCount`，当 `CompletedCount == TotalCount && !IsAsync` 时投递 `LayerCompleteSignal`（携带 `LayerId`）到 `AgentFlowModule` 的 Channel -> `RunFlowSystem` 检查 `FlowState` 判定是否触发新一轮（异步 layer 完成投递 `LayerIdleSignal`）
 8. 下一轮流程（阻塞 layer 完成触发）：`ContextBuildSystem` 构建上下文（含已完成的 tool_result，或异步 layer 仍 pending 的 tool_result）-> 发送 API 请求
 
 ## 三段式错误处理
@@ -153,7 +186,7 @@ _Avoid_: 工具列表（过于宽泛）
 - `ProduceResultRecord(ParseResultEntry ownerEntry)` 方法--产出一条 `ToolResultRecord`（`AuthorRole.Tool`，内容为 `ResultJson`），供写入解析结果类条目
 
 **TCS 管理权属**：
-TCS 存储在 `ToolCallHandle` 内，由 `ReplyParseSystem` 创建 Handle 时创建。`ToolExecutionSystem` 从 `ToolRegistryModule._layers` 获取 Handle 列表，执行工具后通过 `Handle.TCS.SetResult(toolResult)` 投递结果。`ToolExecutionSystem` 是唯一执行工具并投递结果的机制。流程唤醒由阻塞 layer 完成投递 `LayerCompleteSignal` + `RunFlowSystem` 检查 `_isFlowIdle` 决定（ADR 0026）。
+TCS 存储在 `ToolCallHandle` 内，由 `ReplyParseSystem` 创建 Handle 时创建。`ToolExecutionSystem` 从 `ToolRegistryModule._layers` 获取 Handle 列表，执行工具后通过 `Handle.TCS.SetResult(toolResult)` 投递结果。`ToolExecutionSystem` 是唯一执行工具并投递结果的机制。流程唤醒由阻塞 layer 完成投递 `LayerCompleteSignal` + `RunFlowSystem` 检查 `FlowState` 决定（ADR 0026）。
 
 ## 阻塞/异步执行机制
 
@@ -161,30 +194,30 @@ TCS 存储在 `ToolCallHandle` 内，由 `ReplyParseSystem` 创建 Handle 时创
 所有工具默认阻塞执行--流程等待阻塞 layer 完成才进入下一轮。`ToolExecutionSystem.ExecuteLayer` 仍保持 fire-and-forget（工具的 `InvokeAsync` 并发执行），但流程在 `ReplyParseSystem` 解析后 return 等待 `LayerCompleteSignal`，不 continue。工具的 `InvokeAsync` 并发运行，layer 所有 Handle 完成后投递一次 `LayerCompleteSignal` 触发新一轮。详见 ADR 0026。
 
 **layer（层级分组）**：
-tool_call 的分组标识。**简化模型**：layer 参数不再注入工具 schema，LLM 无法指定 layer。同一次回复的所有 tool_call 共享一个自动生成的 layer，格式为 `auto_{guid前8位}`。所有 Handle 完成后投递一次 `LayerCompleteSignal` 触发新一轮流程。layer 既是分组标识，也是流程控制单位。`LayerState.IsAsync`/`SetLayerAsync`/`LayerIdleSignal` 基础设施保留，供 grill 模式 `AnswerComplete` 内部使用（通过 `context.LayerId` 引用 auto layer）。**阻塞 layer 完成触发流程唤醒**（ADR 0026）。
+tool_call 的分组标识。**简化模型**：layer 参数不再注入工具 schema，LLM 无法指定 layer。同一次回复的所有 tool_call 共享一个自动生成的 layer，格式为 `auto_{guid前8位}`。所有 Handle 完成后投递一次 `LayerCompleteSignal` 触发新一轮流程。layer 既是分组标识，也是流程控制单位。**阻塞 layer 完成触发流程唤醒**（ADR 0026）。_[归档重构修订 2026-08-18]_ `SetLayerAsync`/`LayerIdleSignal` 已删除（步骤机 R11：grill 问答时序改由 await 保证，不再经 layer 异步标记）。
 
 **layer 生命周期**：layer 创建于工具调用（`AllocateLayer` 或 LLM 指定），随 agent 实例销毁，**无 RemoveLayer 方法**。layer 可跨回复共享，已完成的 layer 残留在字典中（内存泄漏有限，后续可引入定期清理）。
 
 **LayerState（layer 状态）**：
-`ToolRegistryModule._layers` 中每个 layer 的状态封装。字段（ADR 0026 新增/变更）：`List<ToolCallHandle> Handles`（已有）+ `int TotalCount`（Handle 总数，创建时记录）+ `int CompletedCount`（已完成 Handle 数，Handle 完成时递增）+ `bool IsAsync`（是否异步，`async_exec` 标记）。`IsLayerComplete` 判定改为 `CompletedCount == TotalCount`（无需遍历 Handles）。
+`ToolRegistryModule._layers` 中每个 layer 的状态封装。字段（ADR 0026 新增/变更）：`List<ToolCallHandle> Handles`（已有）+ `int TotalCount`（Handle 总数，layer 创建时为 0，`RegisterToolCall` 递增）+ `int CompletedCount`（已完成 Handle 数，Handle 完成时递增）+ `bool IsAsync`。`IsLayerComplete` 判定改为 `CompletedCount == TotalCount`（无需遍历 Handles）。_[归档重构修订 2026-08-18]_ `SetLayerAsync` 已删除（`IsAsync` 字段保留为历史遗留，不再有标记路径）。
 
 **阻塞 layer（Blocking Layer）**：
 默认 layer 类型。所有 Handle 完成时（`CompletedCount == TotalCount && !IsAsync`）投递一次 `LayerCompleteSignal`，触发流程新一轮。
 
 **异步 layer（Async Layer）**：
-被 `async_exec` 工具标记为异步的 layer。Handle 完成后仍更新 `ToolResultRecord`（pending->final），但**不投递 `LayerCompleteSignal`**--layer 与 agent 流程脱钩。异步 layer 的 final 结果在下次流程触发时（其他阻塞 layer 完成或用户输入）被 LLM 看到。
+_已废弃（归档重构 2026-08-18）_：原被 `SetLayerAsync` 标记为异步的 layer（`async_exec` 工具已封存，grill 模式 `AnswerComplete` 曾经 `context.LayerId` 引用 auto layer 标记）。步骤机 R11 后 grill 问答时序改由 await 保证，`SetLayerAsync` 已删除，异步 layer 无标记路径。Handle 完成后仍更新 `ToolResultRecord`（pending->final），但**不投递 `LayerCompleteSignal`**--layer 与 agent 流程脱钩。异步 layer 的 final 结果在下次流程触发时（其他阻塞 layer 完成或用户输入）被 LLM 看到。
 
 **~~`async_exec` 工具~~（已封存，简化模型）**：
-简化模型已封存此工具（`#if false`）。同一次回复的所有 tool_call 共享同一 auto layer，全部完成后再启动流程，无需异步声明。`LayerState.IsAsync`/`SetLayerAsync`/`LayerIdleSignal` 基础设施保留供 grill 模式内部使用。
+简化模型已封存此工具（`#if false`）。同一次回复的所有 tool_call 共享同一 auto layer，全部完成后再启动流程，无需异步声明。_[归档重构修订 2026-08-18]_ `SetLayerAsync`/`LayerIdleSignal` 基础设施已删除（原供 grill 模式内部使用，步骤机 R11 已由 await 保证时序取代）。
 
-**ConversationModule 工具可见性贡献（ADR 0026）**：
-`ConversationModule` 实现 `IToolVisibilityContributor`，根据对话历史中的 record tag 控制工具可见性。当前规则：有 `ToolResultRecord`（包括 pending）-> 贡献 `{async_exec}`；无 -> 贡献 `{}`。并集模式下，`async_exec` 仅在有工具结果时对 LLM 可见，引导 LLM 先调用业务工具再用 `async_exec`。
+**~~ConversationModule 工具可见性贡献~~（已封存，简化模型）**：
+原 `ConversationModule` 的 `IToolVisibilityContributor` async_exec 贡献逻辑（ADR 0026）已随 `async_exec` 工具封存（`#if false`）。简化模型下 ConversationModule 不再贡献任何可见工具。
 
 **~~等待层表~~（已废弃，ADR 0026）**：
-~~`AgentFlowModule` 持有的 `List<WaitEntry>`~~。已被阻塞默认机制取代--流程控制由 `LayerCompleteSignal` + `_isFlowIdle` 去重驱动，不需要显式等待条目。
+~~`AgentFlowModule` 持有的 `List<WaitEntry>`~~。已被阻塞默认机制取代--流程控制由 `LayerCompleteSignal` + `FlowState` 去重驱动，不需要显式等待条目。
 
 **~~等待工具（whenAll/whenAny）~~（已废弃，ADR 0026）**：
-~~内置框架工具，向等待层表写入 `WaitEntry`~~。已被阻塞默认 + `async_exec` 取代--默认等待所有阻塞 layer，不需要显式等待工具；"不等全部完成"的需求由 `async_exec` 更精确地表达。
+~~内置框架工具，向等待层表写入 `WaitEntry`~~。曾由阻塞默认 + `async_exec` 取代（ADR 0026）；`async_exec` 随后亦已封存（简化模型）——当前简化模型下同一次回复的所有 tool_call 共享同一 auto layer，全部完成后再启动流程，无任何显式等待/异步声明概念。
 
 ## 工具超时机制
 
@@ -192,7 +225,7 @@ tool_call 的分组标识。**简化模型**：layer 参数不再注入工具 sc
 每个工具可配置超时。`ToolFunction.Timeout` 属性（`TimeSpan?`，null = 使用 `ConfigModule` 全局默认 60s）。`ToolCallHandle` 创建链接 `CancellationTokenSource`（父 CT + `CancelAfter(timeout)`）。超时覆盖整个 Handle 生命周期（从注册到最终结果）。
 
 **委托类工具超时（Delegation Tool Timeout）**：
-`ToolFunction.UseDelegationTimeout` 标志（bool，默认 false）。true 时超时读 `ConfigModule.DefaultDelegationTimeout`（默认 20 分钟）而非 `DefaultToolTimeout`。超时解析在 `ReplyParseSystem` 和 `ToolFunction.RestorePendingAsync` 两处分支判断。标记此标志的委托类工具：`SubmitDelegation`/`LoadAgentArchive`/`SubmitInquiry`。读档恢复路径（`DelegationHandlerSystem.RestoreDelegationAsync`）的 `linkedCts` 也设置 `CancelAfter(DefaultDelegationTimeout)`，与正常路径行为一致（唤醒路径双重超时，两者值相同先触发者取消）。
+`ToolFunction.UseDelegationTimeout` 标志（bool，默认 false）。true 时超时读 `ConfigModule.DefaultDelegationTimeout`（默认 20 分钟）而非 `DefaultToolTimeout`。超时解析在 `ReplyParseSystem` 和 `ToolFunction.RestorePendingAsync` 两处分支判断。标记此标志的委托类工具：`SubmitDelegation`/`LoadAgentArchive`/`SubmitInquiry`。读档恢复路径（`AgentHandle.Restore` → 后端 `RestoreAsync`）的 `linkedCts` 也设置 `CancelAfter(DefaultDelegationTimeout)`，与正常路径行为一致（唤醒路径双重超时，两者值相同先触发者取消）。
 
 **超时处理由工具自行负责**：
 超时触发 -> `CancellationToken` 取消（统一中止路径，超时与外部取消都走此路径）-> 工具的 `InvokeAsync` 收到取消（`OperationCanceledException` 或协作检查）-> **工具自行处理清理逻辑**：
@@ -211,11 +244,11 @@ tool_call 的分组标识。**简化模型**：layer 参数不再注入工具 sc
 ## 流程唤醒信号
 
 **layer 完成信号（LayerCompleteSignal，ADR 0026）**：
-携带 `LayerId`，语义为"一个阻塞 layer 的所有工具已完成"。阻塞 layer 的最后一个 Handle 完成时投递到 `AgentFlowModule` 的 Channel。`RunFlowSystem` 收到后检查 `_isFlowIdle` 判定是否触发新一轮。异步 layer 完成不投递。
+携带 `LayerId`，语义为"一个阻塞 layer 的所有工具已完成"。阻塞 layer 的最后一个 Handle 完成时投递到 `AgentFlowModule` 的 Channel。`RunFlowSystem` 收到后检查 `FlowState` 判定是否触发新一轮。异步 layer 完成不投递（投递 `LayerIdleSignal` 回到空闲态）。
 
 **流程唤醒判定（ADR 0026）**：
 - `RunFlowSystem` 在 `ReplyParseSystem` 解析后：无工具调用 + 无未完成阻塞 layer -> FlowIdle；否则 -> 等待 `LayerCompleteSignal`
-- 收到 `LayerCompleteSignal` -> `_isFlowIdle == true` -> 忽略；`_isFlowIdle == false` -> 触发 while 循环
+- 收到 `LayerCompleteSignal` -> `_flowState == FlowState.Idle` -> 忽略（陈旧信号）；非 Idle -> 触发 while 循环
 - `ParseResult` 仅保留 `HasToolCalls` + `Entry`。等待状态由阻塞 layer 信号驱动，不在 `ParseResult` 中。
 
 ## 工具读档恢复
@@ -223,10 +256,10 @@ tool_call 的分组标识。**简化模型**：layer 参数不再注入工具 sc
 **工具读档恢复（Tool Restore on Load，ADR 0027）**：
 读档检测到 pending 工具时，按工具恢复策略（`RestoreStrategy`）分流恢复：
 - `Normal`（默认）：调 `ToolFunction.RestorePendingAsync` 虚方法，默认实现 = 用 `ToolCallRecord` 重建 `ToolCallHandle`（新建 TCS/CTS，OwnerEntry 指向已反序列化的 `ParseResultEntry`）-> 注册到 layer（LayerId 从阻塞执行表取）-> 走 `ToolExecutionSystem.ExecuteLayer` 正常路径重新执行 `InvokeAsync`。信号投递由 `ToolExecutionSystem` 按 `LayerState.IsAsync` 自动处理（阻塞 layer 完成投递 `LayerCompleteSignal`，异步不投递）。异步工具重试与 `RunAsync` 同时进行，只是与流程脱钩。
-- `Delegation`：委托工具（`SubmitDelegation`）标记此策略，**不**调 `RestorePendingAsync`（不重建 Handle 重新执行--会创建新子 Agent 后端），而是调 `DelegationHandlerSystem.RestoreDelegationAsync`（读档子 Agent + 继续工作周期，职责归 DelegationHandlerSystem）。
+- `Delegation`：委托工具（`SubmitDelegation`）标记此策略，**不**调 `RestorePendingAsync`（不重建 Handle 重新执行--会创建新子 Agent 后端），而是经 `AgentHandle.Restore` 读档子 Agent + 经后端 `RestoreAsync` 继续工作周期（职责归后端专属 System，见 [委托后端体系](../CONTEXT-delegation.md)）。
 
 **恢复策略（RestoreStrategy，ADR 0027）**：
-`ToolFunction` 枚举属性（`Normal`/`Delegation`，默认 `Normal`），`ToolFunctionAttribute` 加 `RestoreStrategy` 命名参数。反射扫描时传入 `ToolFunctionFromMethod`。读档恢复编排（`ArchiveSystem.RestoreFlowStateAsync`）按策略分发恢复路径。委托工具不覆写 `RestorePendingAsync` 虚方法，仅靠 `RestoreStrategy` 标记分流。
+`ToolFunction` 枚举属性（`Normal`/`Delegation`，默认 `Normal`），`ToolFunctionAttribute` 加 `RestoreStrategy` 命名参数。反射扫描时传入 `ToolFunctionFromMethod`。读档恢复编排（`AgentHandle.Restore()`）按策略分发恢复路径。委托工具不覆写 `RestorePendingAsync` 虚方法，仅靠 `RestoreStrategy` 标记分流。
 
 **不做错误重试（ADR 0027）**：
 工具执行错误直接作为 `ToolResult(Status=Error)` 传给 agent，agent（LLM）看到错误后自行用新工具调用重试。框架不引入自动重试/`MaxRetries`/重试循环--错误恢复是 LLM 的决策职责，不是框架的执行职责。
@@ -242,11 +275,11 @@ tool_call 的分组标识。**简化模型**：layer 参数不再注入工具 sc
 ## 内置基础工具
 
 **FileWindowModule（文件阅读窗口模块）**：
-动态创建的普通模块，每个打开的文件阅读窗口对应一个实例。继承 `ModuleBase`，同时实现 `IContextContributor`（窗口内容以 User 角色消息注入 `document` section，构建优先度 150）和 `IToolVisibilityContributor`（按状态贡献 `AdjustFileWindow`/`CloseFileWindow` 可见性）。运行时由 `OpenFileWindow` 工具创建，经 `ModuleBase.Register` + 两个贡献者注册进入 Agent；`CloseFileWindow` 从三处注销，窗口元数据（文件名、行范围、关闭原因）在工具返回值中返回。**状态机**（`FileWindowState` 枚举，替代 bool）：`Created`（未加载）-> `Active`（内容注入+追踪）<-> `Stale`（追踪失败，内容仍注入+警告）。工具可见性按状态：Active -> {Adjust, Close} / Stale -> {Close} / Created -> {}。**Build 时自动追踪文件变更**（仅 Active 状态）：每次 `Build()` 调用 `ContentMatcher.TryMatch` 尝试在文件中定位窗口原始内容，精确匹配（去空白子串搜索）成功则仅更新行号；模糊匹配（k-mer k=5 倒排索引 + 种子聚类）成功则更新内容+行号；全部失败（相似分 < 0.5）标记 `Stale`，后续 Build 跳过文件 I/O。Stale 窗口的 `FormattedContent` 含 `status=stale` 标注 + 警告行；`AdjustFileWindow` 对 Stale 窗口返回错误。无 System。
+动态创建的普通模块，每个打开的文件阅读窗口对应一个实例。继承 `ModuleBase`，同时实现 `IContextContributor`（窗口内容以 User 角色消息注入 `document` section，构建优先度 200）和 `IToolVisibilityContributor`（按状态贡献 `AdjustFileWindow`/`CloseFileWindow` 可见性）。运行时由 `OpenFileWindow` 工具创建，经 `ModuleBase.Register` + 两个贡献者注册进入 Agent；`CloseFileWindow` 从三处注销，窗口元数据（文件名、行范围、关闭原因）在工具返回值中返回。**状态机**（`FileWindowState` 枚举，替代 bool）：`Created`（未加载）-> `Active`（内容注入+追踪）<-> `Stale`（追踪失败，内容仍注入+警告）。工具可见性按状态：Active -> {Adjust, Close} / Stale -> {Close} / Created -> {}。**Build 时自动追踪文件变更**（仅 Active 状态）：每次 `Build()` 调用 `ContentMatcher.TryMatch` 尝试在文件中定位窗口原始内容，精确匹配（去空白子串搜索）成功则仅更新行号；模糊匹配（k-mer k=5 倒排索引 + 种子聚类）成功则更新内容+行号；全部失败（相似分 < 0.5）标记 `Stale`，后续 Build 跳过文件 I/O。Stale 窗口的 `FormattedContent` 含 `status=stale` 标注 + 警告行；`AdjustFileWindow` 对 Stale 窗口返回错误。**窗口调整约束**（2026-08-13）：`AdjustFileWindow` 仅允许扩大（新范围包含旧范围，超集）或缩小（新范围为旧范围子集）；与当前范围无包含关系的"移动"（含单行重叠跳转）被拒绝并提示改用 `OpenFileWindow` 新开窗口——防止 agent 用单个窗口来回移动制造信息丢失与调整死循环。无 System。
 _Avoid_: 文件窗口（file window，口语化，正式名为 FileWindowModule）
 
 **LintTools（静态语法检查工具集）**：
-静态类，位于 `Orange.Ams.Tools.BuiltIn` 命名空间，`[ToolPackage("basis")]`。提供 2 个工具（`LintCode` 单/多文件 + `LintDirectory` 目录递归，均 `TimeoutSeconds=120`），agent 修改代码后自查语法，提高编程准确率。语言分发：C#(.cs)/.csx 用 Roslyn（单文件语法级、多文件编译级并归类和标注引用类错误码 CS0246/CS0234/CS1061 等、.csx 脚本编译）；外部语言（TS/JS/Python/C/C++/Go/Rust/Java）优先调用已安装工具链（tsc/node/python/gcc/g++/go/rustc/javac，Go 单文件 go vet 包上下文失败降级 gofmt -e），工具链缺失降级内置轻量检查；HTML 用 HtmlAgilityPack 解析、CSS 内置轻量。输出结构化 JSON：`summary`（errorCount/warningCount/fallbackCount/timedOutCount）+ `results[]`（file/mode/language/timedOut/diagnostics[]，每条含 line/column/severity/message/rule/code）。`mode` 三值：`full`（CLI 完整）/`fallback`（CLI 缺失降级）/`builtin`（HTML/CSS 本就内置）。检查路径限制工作区内（对齐 BasicTools 路径校验）。CLI 查找自实现（PATH 遍历 + 平台扩展名 + tsc 的 node_modules\.bin + 静态缓存）。15 个角色（含 CodeImplementationRole/CodeAnalyzerRole/GeneralBusinessRole/规划者/验收者等）白名单含 `basis_LintCode`/`basis_LintDirectory`；CodeImplementationRole 提示词含"修改后先 LintCode 自查再构建/测试"约束。
+静态类，位于 `Orange.Ams.Tools.BuiltIn` 命名空间，`[ToolPackage("basis")]`。提供 2 个工具（`LintCode` 单/多文件 + `LintDirectory` 目录递归，均 `TimeoutSeconds=120`），agent 修改代码后自查语法，提高编程准确率。语言分发：C#(.cs)/.csx 用 Roslyn（单文件语法级；多文件编译级按 csproj 分组独立编译、补全项目源码、csproj 感知引用集——框架引用仅取运行时目录 + NuGet 递归依赖 + ProjectReference 目标项目编译产物 dll（目标未构建时把其全部源码补全到编译单元，dll 与源码二选一避免 CS0436，ProjectReference 传递闭包防环），按程序集简单名跨源去重，注入 ImplicitUsings global using + Nullable，消除跨命名空间/引用误报，引用类错误码 CS0246/CS0234/CS1061 等归类标注"可能缺少项目引用"；无 csproj 组编译单元 = 请求文件所在目录及子目录全部 .cs（排除归属某 csproj 的文件）；.csx 脚本编译）；外部语言（TS/JS/Python/C/C++/Go/Rust/Java）优先调用已安装工具链（tsc/node/python/gcc/g++/go/rustc/javac，Go 单文件 go vet 包上下文失败降级 gofmt -e），工具链缺失降级内置轻量检查；HTML 用 HtmlAgilityPack 解析、CSS 内置轻量。输出结构化 JSON：`summary`（errorCount/warningCount/fallbackCount/timedOutCount）+ `results[]`（file/mode/language/timedOut/diagnostics[]，每条含 line/column/severity/message/rule/code，code 空值归 ""）；`results[]` 与各 `diagnostics[]` 经[键名剥离](#键名剥离keystripper)压缩（对齐 SearchFile 风格）；序列化后整体超过 2000 字符 → 返回错误 + 统计（涉及文件数/错误数/警告数/按错误码分布 top10），不输出诊断正文。`mode` 三值：`full`（CLI 完整）/`fallback`（CLI 缺失降级）/`builtin`（HTML/CSS 本就内置）。检查路径限制工作区内（对齐 BasicTools 路径校验）。CLI 查找自实现（PATH 遍历 + 平台扩展名 + tsc 的 node_modules\.bin + 静态缓存）。15 个角色（含 CodeImplementationRole/CodeAnalyzerRole/GeneralBusinessRole/规划者/验收者等）白名单含 `basis_LintCode`/`basis_LintDirectory`；CodeImplementationRole 提示词含"修改后先 LintCode 自查再构建/测试"约束。
 
 **BasicTools（内置基础工具集）**：
 静态类，位于 `Orange.Ams.Tools.BuiltIn` 命名空间。提供 12 个基础工具（文件窗口 3 + 文件编辑 2 + 目录 3 + 搜索 2 + 信息 1 + Shell 1），用 `[ToolFunction]` 标注，框架启动时经 `ToolReflectionScanner` 扫描注册到 `FrameworkToolRegistry`。不持有状态，所有运行时信息（WorkspaceRoot、模块注册）从注入的 `ToolCallContext.Agent` 获取。工具内错误 catch 后返回 `ToolResult.Error`（不抛异常）。`WriteFile`/`ReplaceInFile`/`DeleteFile` 在修改成功后经 `FileHistoryModule.ApplyOperation` 投递[文件操作](#文件操作fileoperation)（可逆原子操作类，模块不存在时跳过，不阻塞文件操作）。`ExecuteShell` 的文件修改不纳入文件操作记录。
@@ -265,6 +298,24 @@ Agent 级普通模块（按需创建），管理 Agent 级的 MCP Server 连接 
 
 **AudioContextModule（音频上下文模块）**：
 动态创建的普通模块，结构完全对称于 [ImageContextModule](#imagecontextmodule图片上下文模块)。持 `AudioData`（`byte[]`）替代 `ImageData`，占位 message 携带 `modality_audio` 标签，Phase 2 返回 `ExtendedModalityEntry`（`ModalityInterfaceType = typeof(IAudioCapable)`），贡献 `CloseAudio` 可见性。`[ContextContributor(211)]` 标注构建优先度。无 System。
+
+**DocWriteTools（主 agent 文档写入工具集）**：
+静态类，位于 `Orange.Ams.Tools.BuiltIn` 命名空间，`[ToolPackage("doc-write")]`。提供 2 个工具（`WriteDoc` 全写 + `ReplaceInDoc` 补丁替换），给"无编辑"的主 agent 提供受限文档写入能力，免去其产出文档必须走委托的损耗。路径校验走 `ToolHelpers.RequireInsideDocArea`——仅 `.md`/`.txt` 后缀 + 仅 [文档区](#文档区doc-area)（排除工作区四文档 USER/PROJECT/COMMUNICATION/RULE.md）。可见性由 [DocWriteVisibilityContributor](#docwritevisibilitycontributor) 承载（非 Role 白名单）。写入成功后经 `FileHistoryModule.ApplyOperation` 投递 [文件操作](#文件操作fileoperation)（支持撤销）。工具内错误 catch 后返回 `ToolResult.Error`。
+
+**文档区（Doc Area）**：
+主 agent 文档写入工具（`doc-write`）允许写入的物理路径集合——`.ams/context/`（CONTEXT，递归）、`.ams-docs/`（需求/实现文档，递归）、工作区 `docs/` 及子目录（递归）、工作区根目录（仅直属文件）。外加后缀白名单 `.md`/`.txt` 与四文档排除，构成 doc-write 的安全边界。与 [CONTEXT 包装工具](../CONTEXT-grill.md)（限制 `.ams/context/`、索引式）正交——doc-write 是通用路径式的宽文档区写入，包装工具是 CONTEXT 专用写入。
+_Avoid_: 工作区文档（此名专指 USER/PROJECT/COMMUNICATION/RULE 四文档，属文档区排除项）
+
+**DocWriteVisibilityContributor（doc-write 可见性贡献者）**：
+轻量 `IToolVisibilityContributor`（非 ModuleBase，无状态无归档），`GetVisibleTools()` 返回 `doc-write_WriteDoc`/`doc-write_ReplaceInDoc`。在 `OrangeApp.RegisterMainAgentDelegationCapabilities` 注册到主 agent 的 `ToolRegistry`（新建 + 读档共用）。因只挂在主 agent、且独立于 Role 切换（不依赖 `ExtraAllowedToolNames`——后者 `ApplyRole` 会清空），故天然满足"主 agent 可见、子 agent 不可见、LPP 阶段切换保持"。
+
+**键名剥离（KeyStripper）**：
+工具结果返回前的文本压缩机制——将数组中结构一致（键名集合相同 + 对应键值类型一致）的对象合并为 `{keys, values}` 大对象，减少重复键名占用的文本量。规则：仅顶层数组的 JsonObject；同结构 ≥5 个合并；字段数 ≤4 全部剥离（values=纯值数组）、>4 剥离最长 3 个键名（单值前置 + 其余键值对对象尾随）。实现于 `Orange.Ams.Serialization.KeyStripper`，由 `FileFindTools`/`FileOpTools`/`FileHistoryTools`/`LintTools` 等工具在返回前调用。
+_Avoid_: 字段压缩（歧义）、键名优化
+
+**滚动截断（Rolling Truncation）**：
+`ListFileOperations` 工具返回单文件操作摘要时的输出收缩——按 [文件操作](#文件操作fileoperation) 时间从新到旧贪婪累计，[键名剥离](#键名剥离keystripper) 后 JSON 长度达到 2000 字即停止，丢弃更旧条目（不再报错）。仅作用于单文件场景的输出；区别于 [文件操作栈](#文件操作栈filestack) 的条数滚动清理（`MaxStackSize=20`，Push/Save 裁剪最旧）。
+_Avoid_: 滚动储存（口语化）、滚动清理（已指条数裁剪，避免混用）
 
 ## 文件编辑撤销
 

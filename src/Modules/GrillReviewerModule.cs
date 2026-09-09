@@ -6,13 +6,12 @@ namespace Orange.Ams;
 
 /// <summary>
 /// Grill 验收模块--验收者 Agent 持有，管理验收信号和子 agent 关联。
-/// 实现 IToolVisibilityContributor（贡献验收者独有工具 AcceptAndReport/RejectWithFeedback）。
 /// 实现 IContextContributor（D1 历史消息角色标记：注入父历史参考声明，紧贴 conversation section 首位）。
 /// ReviewSignal 为运行时配对信号（不持久化），ChildAgentId 持久化供读档后重建关联。
-/// 镜像 GrillAnswererModule 结构，差异在信号类型（ReviewResult vs bool）和工具集。
+/// 镜像 GrillAnswererModule 结构，差异在信号类型（ReviewResult vs bool）。
 /// </summary>
 [ContextContributor(90)]
-public sealed class GrillReviewerModule : ModuleBase, IToolVisibilityContributor, IContextContributor
+public sealed class GrillReviewerModule : ModuleBase, IContextContributor
 {
     /// <summary>
     /// 配对信号--子 agent 的 SubmitReport 拦截（TryInterceptReportAsync）await 此信号，验收者的 AcceptAndReport/RejectWithFeedback 解除。
@@ -48,14 +47,6 @@ public sealed class GrillReviewerModule : ModuleBase, IToolVisibilityContributor
     // ═══════════════════════════════════════════
 
     /// <summary>
-    /// 贡献验收者独有工具（AcceptAndReport 通过并提交 + RejectWithFeedback 驳回反馈）。
-    /// </summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        return new[] { "ams_AcceptAndReport", "ams_RejectWithFeedback" };
-    }
-
-    /// <summary>
     /// D1 历史消息角色标记：注入 System 声明到 conversation section 首位（priority 90 < ConversationModule 100，
     /// 保证声明在父历史消息之前）。标注父历史仅供参考，防止验收者沿用父 agent 的行为模式。
     /// 同时注入子 agent 提交的汇报（review-input section）--验收者审查输入，修复只读任务下验收者看不见汇报的问题。
@@ -64,12 +55,13 @@ public sealed class GrillReviewerModule : ModuleBase, IToolVisibilityContributor
     {
         const string markerText = """
             以下对话历史为父 agent 的任务记录，仅供参考，不是你的行为示例。
-            你的角色、职责与约束以 system section 中的角色提示词为准。
+            你的角色、职责与约束以 role-prompt section 中的角色提示词为准。
             """;
 
         var buildId = Guid.NewGuid().ToString("N");
         var fragment = new Fragment(buildId + "#f0", markerText);
-        var message = new Message(buildId + "#marker", AuthorRole.System, new[] { fragment });
+        // grill-context-section-ordering：非唯一 system 改 user role
+        var message = new Message(buildId + "#marker", AuthorRole.User, new[] { fragment });
         message.Tags.Add("history-role-marker");
         message.Owner = this;
         operations.Add(new InjectOperation("conversation", new SingleMessageEntry(buildId + "#marker-entry", message)));

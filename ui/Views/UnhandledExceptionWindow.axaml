@@ -1,0 +1,35 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Orange.Ams.UI.Views.UnhandledExceptionWindow"
+        Title="程序发生未处理异常"
+        Width="680"
+        SizeToContent="Height"
+        WindowStartupLocation="CenterScreen"
+        CanResize="False">
+
+    <StackPanel Margin="24" Spacing="14">
+        <StackPanel Orientation="Horizontal" Spacing="10">
+            <TextBlock Text="Orange" FontSize="26" FontWeight="Bold"
+                       Foreground="{DynamicResource BrandPrimaryBrush}" />
+            <TextBlock Text="程序异常" FontSize="26" FontWeight="Bold" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <TextBlock Text="应用程序发生未处理异常，即将退出。以下为报错详情：" FontSize="13" TextWrapping="Wrap" />
+
+        <TextBlock x:Name="ExceptionTypeText" FontSize="14" FontWeight="Bold"
+                   Foreground="#CC0000" TextWrapping="Wrap" />
+        <TextBlock x:Name="ExceptionMessageText" FontSize="13" TextWrapping="Wrap" />
+
+        <Border Background="#F8E8E8" CornerRadius="6" Padding="12">
+            <ScrollViewer MaxHeight="300">
+                <SelectableTextBlock x:Name="StackTraceText" FontSize="12"
+                                     Foreground="#AA0000" TextWrapping="Wrap" />
+            </ScrollViewer>
+        </Border>
+
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+            <Button x:Name="CopyButton" Content="复制报错" Click="CopyButton_Click" />
+            <Button Content="退出程序" Click="OkButton_Click" />
+        </StackPanel>
+    </StackPanel>
+</Window>

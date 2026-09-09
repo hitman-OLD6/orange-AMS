@@ -75,16 +75,19 @@ public static class ReflectorRole
         AllowedToolNames = new List<string>
         {
             // 只读基础
-            "basis_OpenFileWindow", "basis_ListDirectory", "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo", "basis_GetCurrentTime",
+            "file-op_ListDirectory", "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo", "workspace_GetCurrentTime",
             // 片段编辑工具
-            "ams_OpenPromptFragment", "ams_ReplaceInPromptFragment", "ams_RewritePromptFragment", "ams_CommitPromptDraft",
+            "reflection_OpenPromptFragment", "reflection_ReplaceInPromptFragment", "reflection_RewritePromptFragment", "reflection_CommitPromptDraft",
             // skill 工具（自查注册表 / 生成 / 健全化 / 关闭编辑窗口）
-            "ams_ListSkills",
-            "ams_CreateSkill", "ams_ReplaceInSkill", "ams_WriteSkill", "ams_CloseSkillEdit",
+            "skill_ListSkills",
+            "skill_CreateSkill", "skill_ReplaceInSkill", "skill_WriteSkill", "skill_CloseSkillEdit",
             // 反思完成
-            "ams_FinishReflection",
+            "reflection_FinishReflection",
         },
-        ScoringWeights = new ScoringWeights { Quality = 30, Price = 8, CacheHitRate = 3.0 },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

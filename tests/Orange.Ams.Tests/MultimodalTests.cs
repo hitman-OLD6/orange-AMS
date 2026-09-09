@@ -114,7 +114,6 @@ public class MultimodalTests
 
         module.Register(agent);
         agent.ContextManager!.RegisterContributor(module);
-        agent.ToolRegistry!.RegisterVisibilityContributor(module);
         agent.ContextManager.RegisterExtendedModalityContributor(module);
 
         return module;
@@ -122,7 +121,6 @@ public class MultimodalTests
 
     private static void UnregisterImageModule(Agent agent, ImageContextModule module)
     {
-        agent.ToolRegistry!.UnregisterVisibilityContributor(module);
         agent.ContextManager!.UnregisterContributor(module);
         agent.ContextManager.UnregisterExtendedModalityContributor(module);
         agent.RemoveModule(module);
@@ -181,7 +179,9 @@ public class MultimodalTests
         var mockClient = new MockVisionClient();
         var manager = new AiServiceManager();
         manager.Register("test-vision", mockClient, 1.0, 1.0);
-        var service = manager.SelectService("role-1", "agent-1", 100);
+        var token = manager.AcquireToken("role-1", "agent-1", RoutingKeyword.Value, false);
+        Assert.NotNull(token);
+        var service = manager.GetServiceByToken(token!.Value);
         Assert.NotNull(service);
 
         var guid = "test-guid-003";
@@ -230,7 +230,9 @@ public class MultimodalTests
         var mockClient = new MockVisionClient();
         var manager = new AiServiceManager();
         manager.Register("test-vision", mockClient, 1.0, 1.0);
-        var service = manager.SelectService("role-1", "agent-1", 100);
+        var token = manager.AcquireToken("role-1", "agent-1", RoutingKeyword.Value, false);
+        Assert.NotNull(token);
+        var service = manager.GetServiceByToken(token!.Value);
         Assert.NotNull(service);
 
         var guid = "test-guid-004";
@@ -261,13 +263,14 @@ public class MultimodalTests
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void T5_SelectService_VisionCapable_ServiceSelected()
+    public void T5_AcquireToken_VisionCapable_ServiceSelected()
     {
         var manager = new AiServiceManager();
         manager.Register("vision-svc", new MockVisionClient(), 0.8, 0.5);
 
         var requiredModalities = new HashSet<Type> { typeof(IVisionCapable) };
-        var service = manager.SelectService("role-1", "agent-1", 100, requiredModalities);
+        var token = manager.AcquireToken("role-1", "agent-1", RoutingKeyword.Value, false, requiredModalities);
+        var service = token is null ? null : manager.GetServiceByToken(token.Value);
 
         Assert.NotNull(service);
         Assert.Equal("vision-svc", service!.ServiceId);
@@ -278,15 +281,15 @@ public class MultimodalTests
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void T6_SelectService_TextOnly_ServiceFiltered()
+    public void T6_AcquireToken_TextOnly_ServiceFiltered()
     {
         var manager = new AiServiceManager();
         manager.Register("text-svc", new MockTextClient(), 0.8, 0.5);
 
         var requiredModalities = new HashSet<Type> { typeof(IVisionCapable) };
-        var service = manager.SelectService("role-1", "agent-1", 100, requiredModalities);
+        var token = manager.AcquireToken("role-1", "agent-1", RoutingKeyword.Value, false, requiredModalities);
 
-        Assert.Null(service);
+        Assert.Null(token);
     }
 
     // ═══════════════════════════════════════════
@@ -294,16 +297,16 @@ public class MultimodalTests
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void T7_SelectService_AllVisionServicesUnavailable_ReturnsNull()
+    public void T7_AcquireToken_AllVisionServicesUnavailable_ReturnsNull()
     {
         var manager = new AiServiceManager();
         manager.Register("vision-svc", new MockVisionClient(), 0.8, 0.5);
         manager.SetPermanentlyUnavailable("vision-svc");
 
         var requiredModalities = new HashSet<Type> { typeof(IVisionCapable) };
-        var service = manager.SelectService("role-1", "agent-1", 100, requiredModalities);
+        var token = manager.AcquireToken("role-1", "agent-1", RoutingKeyword.Value, false, requiredModalities);
 
-        Assert.Null(service);
+        Assert.Null(token);
     }
 
     // ═══════════════════════════════════════════
@@ -324,7 +327,9 @@ public class MultimodalTests
         Assert.Null(request.ModalityRegistries);
 
         // 无模态过滤 -> 纯文本服务被选中
-        var service = manager.SelectService("role-1", "agent-1", 100);
+        var token = manager.AcquireToken("role-1", "agent-1", RoutingKeyword.Value, false);
+        Assert.NotNull(token);
+        var service = manager.GetServiceByToken(token!.Value);
         Assert.NotNull(service);
         Assert.Equal("text-svc", service!.ServiceId);
     }
@@ -438,7 +443,6 @@ public class MultimodalTests
         var module = new ImageContextModule(originalGuid, originalData, originalMime, originalPath);
         module.Register(agent);
         agent.ContextManager!.RegisterContributor(module);
-        agent.ToolRegistry!.RegisterVisibilityContributor(module);
         agent.ContextManager.RegisterExtendedModalityContributor(module);
 
         // 序列化

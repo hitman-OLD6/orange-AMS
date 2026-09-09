@@ -3,9 +3,9 @@ namespace Orange.Ams;
 /// <summary>
 /// 解答角色——临时 Agent 专用内置 Role（询问-解答协议，R1）。
 /// 被委托子 Agent 遇歧义调 SubmitInquiry 发起询问，父侧创建临时 Agent（AnswererRole）代答。
-/// 工具集：5 只读 Basic（OpenFileWindow/ListDirectory/SearchFiles/SearchContent/GetWorkspaceInfo）+ ReplyInquiry。
+/// 工具集：5 只读 Basic（文件阅读/ListDirectory/SearchFiles/SearchContent/GetWorkspaceInfo）+ ReplyInquiry。
 /// 不含 FindTool/委托工具/SubmitReport/写文件工具。AllowedDelegationTypes=空（不可委托）。
-/// AnswererRole 是普通内置 Role；GrillAnswererRole 是其扩展变体（加 KB 编辑，属 TKB 需求）。
+/// AnswererRole 是普通内置 Role；GrillAnswererRole 是其扩展变体（加 DocManagerModule 文档编辑能力，2026-07-27 重构替代 TKB）。
 /// </summary>
 public static class AnswererRole
 {
@@ -32,19 +32,22 @@ public static class AnswererRole
             ## 约束
             - 解答须针对每个问题给出明确答案，可采纳或修正被委托者的推荐答案
             - 解答 JSON 须符合解答 Schema（inquiry section 中展示）
-            - 调查优先使用只读工具（OpenFileWindow/ListDirectory/SearchFiles/SearchContent/GetWorkspaceInfo）
+            - 调查优先使用只读工具（文件阅读/ListDirectory/SearchFiles/SearchContent/GetWorkspaceInfo）
             - 完成解答后必须调用 ReplyInquiry，不要用普通文本回复替代
             """,
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
             "ReplyInquiry",
-            "basis_OpenFileWindow", "basis_ListDirectory", "basis_SearchFiles", "basis_SearchContent", "basis_GetWorkspaceInfo",
+            "file-op_ListDirectory", "file-find_SearchFiles", "file-find_SearchContent", "workspace_GetWorkspaceInfo",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明（主 agent 表）：与用户直接交涉，全看
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 20, Price = 12, CacheHitRate = 3.0 },
+        Keyword = RoutingKeyword.Value,
+        CachePreferring = false,
     };
 }

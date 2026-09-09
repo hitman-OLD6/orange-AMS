@@ -44,7 +44,7 @@ public static class CodeSearchDelegation
             ## 代码搜索流程
             1. 分析目标：从 Target/Purpose 提炼搜索关键词，规划搜索条件
             2. 执行搜索：SearchFiles/SearchContent 定位相关文件
-            3. 粗读：打开文件窗口快速浏览（文件头部、类/函数声明），不需要逐行阅读实现
+            3. 粗读：快速阅读文件（文件头部、类/函数声明），不需要逐行阅读实现
             4. 汇总：文件路径列表 + 各文件简要说明
             """,
     };
@@ -68,7 +68,7 @@ public static class WebSummaryDelegation
         WorkflowPrompt = """
             ## 网页总结流程
             1. FetchWebPage 抓取目标网页，正文全文落地到本地文件（outputs/web/ 目录）
-            2. OpenFileWindow 窗口化读取落地正文，按委托中的总结要点/待回答问题组织内容
+            2. 阅读落地正文，按委托中的总结要点/待回答问题组织内容
             3. 产出结构化总结报告（总结摘要、关键要点、不确定信息）
             4. 正文过长时分段/滚动阅读，不要只读一部分就下结论
             5. 网页内容无法获取时明确汇报失败原因，不编造内容

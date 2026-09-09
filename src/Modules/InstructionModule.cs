@@ -16,11 +16,10 @@ namespace Orange.Ams;
 [ContextContributor(100)]
 public sealed class InstructionModule : CoreModuleBase, IContextContributor, IExternallyEditable
 {
-    /// <summary>基础指令文本（FormatText + RuleText 六段）。可被外部编辑覆盖（IQ5：编辑仅影响基础指令，不影响条件注入协议文本）。</summary>
+    /// <summary>基础指令文本（FormatText + RuleText 段落，不含文件窗口段——文件窗口段按 bool 动态追加，ADR 0042）。可被外部编辑覆盖（IQ5：编辑仅影响基础指令，不影响条件注入协议文本与文件窗口段）。</summary>
     private string _instructionText = FormatText + "\n\n"
         + RuleLoopModelText + "\n\n"
         + RuleToolDisciplineText + "\n\n"
-        + RuleFileWindowText + "\n\n"
         + RuleWorkspaceText + "\n\n"
         + RuleShellText + "\n\n"
         + RuleCapabilityGapText;
@@ -121,9 +120,10 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
     private const string RuleWorkspaceText = """
         ## Workspace 安全
         - Workspace 外文件允许读取；写入、修改、删除类操作只能作用于 Workspace 内文件
-        - 内容搜索只用于发现命中位置；需要完整上下文时，再打开对应文件的阅读窗口
-        - 项目内部管理系统文件（如配置、数据库、归档）位于专用隐藏目录，工具操作会自动隔离
+        - 内容搜索只用于发现命中位置；需要完整上下文时，再阅读对应文件内容
+        - 项目内部管理系统文件位于 `.ams` 与 `ai-services` 目录；四个工作区文档（USER/PROJECT/COMMUNICATION/RULE.md）也属内部管理内容；上述内容工具操作会自动隔离
         - 除非任务明确要求查阅归档内容（如查看历史委托记录），否则不需要关心内部管理文件的存在
+        - 初步了解项目时，可阅读工作区的 `.ams-docs/registry.md` 了解进度
         """;
 
     /// <summary>
@@ -141,20 +141,22 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
     /// <summary>
     /// 行为规则提示词（段落 6/6：能力缺口与工具化）。
     /// 阶段四（2026-08-03）：能力不足/批量大规模数据/固定流程多次重复 → 汇报 CapabilityGap，
-    /// 详细描述问题，让上级 agent 评估并委托生成新 tool；了解能力范围可参考 ams_ListToolPackages。
+    /// 详细描述问题，让上级 agent 评估并委托生成新 tool；了解能力范围可参考 package_ListToolPackages。
     /// </summary>
     private const string RuleCapabilityGapText = """
         ## 能力缺口与工具化
         - 当**能力不足**无法完成当前任务，或面临**批量处理大规模数据**、**固定流程需要多次重复**等任务时，汇报 **CapabilityGap（能力缺口）**，详细描述问题（任务描述、数据特征、期望的工具行为、已尝试方案等），让上级 Agent 评估并委托生成新的 tool 来解决
         - 不要将可工具化的重复性任务交由手工逐条操作；优先汇报能力缺口以触发工具化
-        - 了解自己的能力范围时，可参考 `ams_ListToolPackages` 的结果（若该工具可用）
+        - 了解自己的能力范围时，可参考 `package_ListToolPackages` 的结果（若该工具可用）
         """;
 
     /// <summary>
-    /// 委托协议提示词常量（从原 DelegationProtocolModule 搬移）。
+    /// 委托协议提示词常量——主 agent 版（异步，Q5 裁定）。
+    /// 与 <see cref="DelegationProtocolSubText"/> 仅「发起流程」第 5 步与「委托者责任」第 2 句不同：
+    /// 主 agent 提交委托立即返回"已发起"确认，汇报异步注入；子 agent 阻塞等汇报。
     /// 何时委托 / 发起流程 / 委托者责任 / 协作边界。
     /// </summary>
-    private const string DelegationProtocolText = """
+    private const string DelegationProtocolMainText = """
         # 委托协议
 
         ## 何时委托
@@ -164,16 +166,18 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
             - 3.你对操作的需求不清晰 -> grill模式下，子agent能帮助你梳理需求
             - 4.需要启发式信息获取 -> 给定范围，交给子agent，禁止主动广泛搜索
 
+
         ## 发起流程
         1. 调用 ListDelegations 查看当前可用的委托类型
         2. 调用 GetDelegationSchema 查看委托 Schema
         3. 挑选一个最合适的委托，若没有最合适的，就用通用委托
         4. 按委托 Schema 填写委托 JSON
-        5. 调用 SubmitDelegation 发起委托，阻塞等待子 Agent 汇报
+        5. 调用 SubmitDelegation 发起委托。委托立即返回"已发起"确认（不是汇报），子 Agent 完成后汇报会异步注入你的上下文。
+           发起后不必等待汇报，可继续发起其他委托或推进其他工作；收到注入的汇报后再验收整合。
 
         ## 委托者责任
         - 委托 JSON 必须目标单一明确、背景信息充分、约束清楚、交付物可判断
-        - 委托返回的是子任务汇报，不是最终答案。收到汇报后必须验收、整合，必要时再次委托或向用户说明
+        - SubmitDelegation 返回的是"已发起"确认，不是汇报；子 Agent 完成后汇报异步注入上下文。收到汇报后必须验收、整合，必要时再次委托或向用户说明
         - 委托后不放弃验收责任
 
         ## 反思触发（skill 沉淀）
@@ -197,7 +201,63 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
         - 若任务适合工具化（批量处理大量数据/高度流程化/需多次重复）且你有 ToolCreator 委托权限 → 委托 ToolCreator 生成专用 .csx 工具，再重新发起执行
         - 若你当前 Role 无 ToolCreator 委托权限、或无加载/使用工具权限 → 通过 SubmitReport(CapabilityGap) **继续向你的上级汇报**（保留并补充子 Agent 的缺口详情），由有权限的上级决策
         - 若你是根 Agent（无上级）→ 向用户说明限制与工具化建议
-        - 收到能力缺口汇报后，可调用 `ams_ListToolPackages` 查看现有工具包，评估是否已有可复用工具（若该工具可用）
+        - 收到能力缺口汇报后，可调用 `package_ListToolPackages` 查看现有工具包，评估是否已有可复用工具（若该工具可用）
+
+        ## 协作边界
+        - 被委托 Agent 与用户完全相互屏蔽，正式结果只能经由汇报回到委托者
+        - 不通过自由聊天、共享状态或直接读写对方上下文与被委托 Agent 通信
+        """;
+
+    /// <summary>
+    /// 委托协议提示词常量——子 agent 版（阻塞，Q5 裁定）。
+    /// 与 <see cref="DelegationProtocolMainText"/> 仅「发起流程」第 5 步与「委托者责任」第 2 句不同：
+    /// 子 agent 发起委托后流程阻塞等待子 Agent 汇报到达（[执行同步性](Systems/CONTEXT.md)：仅主 agent 委托异步）。
+    /// </summary>
+    private const string DelegationProtocolSubText = """
+        # 委托协议
+
+        ## 何时委托
+        - 当你需要执行的操作符合以下任一条件时，优先委托给专业agent：
+            - 1.操作对象不明确 -> 用委托搜索
+            - 2.操作流程、步骤不明确 -> 子agent更适合试错
+            - 3.你对操作的需求不清晰 -> grill模式下，子agent能帮助你梳理需求
+            - 4.需要启发式信息获取 -> 给定范围，交给子agent，禁止主动广泛搜索
+
+
+        ## 发起流程
+        1. 调用 ListDelegations 查看当前可用的委托类型
+        2. 调用 GetDelegationSchema 查看委托 Schema
+        3. 挑选一个最合适的委托，若没有最合适的，就用通用委托
+        4. 按委托 Schema 填写委托 JSON
+        5. 调用 SubmitDelegation 发起委托。委托发起后，你的流程会阻塞等待子 Agent 汇报到达后才继续。
+
+        ## 委托者责任
+        - 委托 JSON 必须目标单一明确、背景信息充分、约束清楚、交付物可判断
+        - 委托发起后流程等待汇报到达。收到汇报后必须验收、整合，必要时再次委托或向用户说明
+        - 委托后不放弃验收责任
+
+        ## 反思触发（skill 沉淀）
+        - 子 Agent 执行的是**新工作**（需求呈现新业务场景）且流程相对固定 -> 子 Agent 汇报后，调用 StartReflection 发起反思，
+          让反思者把该固定工作流程沉淀为 skill，后续同类任务可直接加载复用
+        - 若任务已使用某 skill 且执行中暴露了流程偏差 → 反思时健全化该 skill
+        - 判断"新工作/固定流程"由你自主把握，不强制每次委托都反思
+
+        ## 唤醒 vs 新建委托
+        子 Agent 汇报后，你可以通过 LoadAgentArchive（mode=inject）唤醒已归档的子 Agent 追加新指示（保留对话历史和代码修改），也可以发起新委托让新子 Agent 重新开始。按以下规则判断：
+        - 汇报成功（status=success）→ 验收，通常不需再处理。如验收未通过，走下方规则。
+        - 汇报失败但有价值进度（有 attempted_solutions）→ 优先 inject 同一子 Agent（给出修正指示），避免从零开始
+        - 汇报失败且无进度信息或 iteration_count≥3 → 新建委托，换方案
+        - 验收失败、失败在已知文件 → inject 同一子 Agent（correction 字段给出失败详情）
+        - 验收失败、失败在未知文件或未知逻辑 → 发起研究型新委托
+        - 信息不足无法决策 → inject 补充研究
+        - inject 预算用尽（同子 Agent 同一唤醒链路累计 2 次）→ 新建委托
+
+        ## 处理能力缺口汇报
+        子 Agent 汇报 CapabilityGap（能力缺口）时：
+        - 若任务适合工具化（批量处理大量数据/高度流程化/需多次重复）且你有 ToolCreator 委托权限 → 委托 ToolCreator 生成专用 .csx 工具，再重新发起执行
+        - 若你当前 Role 无 ToolCreator 委托权限、或无加载/使用工具权限 → 通过 SubmitReport(CapabilityGap) **继续向你的上级汇报**（保留并补充子 Agent 的缺口详情），由有权限的上级决策
+        - 若你是根 Agent（无上级）→ 向用户说明限制与工具化建议
+        - 收到能力缺口汇报后，可调用 `package_ListToolPackages` 查看现有工具包，评估是否已有可复用工具（若该工具可用）
 
         ## 协作边界
         - 被委托 Agent 与用户完全相互屏蔽，正式结果只能经由汇报回到委托者
@@ -279,17 +339,24 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
         }
 
         // ===== Full（默认）=====
-        // 步骤 1 - 基础指令（始终注入，使用可编辑的 _instructionText）
+        // 步骤 1 - 基础指令（始终注入，使用可编辑的 _instructionText）。
+        // R4/grill-context-section-ordering：基础指令升级为系统提示词（唯一 system，注入 system section），
+        // 消息角色保留 AuthorRole.System（DeepSeek V4 要求 system 为 messages[0]）。
+        // ADR 0042：文件窗口机制描述按 bool 注入——启用时追加窗口段；默认（false）不注入
+        //（agent 用 file-read_ReadFile tool 返回值形式自然阅读，契合自带思维链，无需窗口指引）。
         var instructionText = _instructionText;
+        if (IsFileWindowEnabled())
+            instructionText += "\n\n" + RuleFileWindowText;
         var baseFragment = new Fragment(Guid.NewGuid().ToString(), instructionText);
         var baseMessage = new Message(Guid.NewGuid().ToString(), AuthorRole.System, new[] { baseFragment });
         var baseEntry = new SingleMessageEntry(Guid.NewGuid().ToString(), baseMessage);
-        operations.Add(new InjectOperation("instruction", baseEntry));
+        operations.Add(new InjectOperation("system", baseEntry));
 
-        // 步骤 2 — 委托协议（条件注入：Role 有委托能力时）
+        // 步骤 2 — 委托协议（条件注入：Role 有委托能力时；Q5 裁定按主/子分流：主=异步、子=阻塞）
         if (Owner?.Role?.AllowedDelegationTypes?.Count > 0)
         {
-            var protocolFragment = new Fragment(Guid.NewGuid().ToString(), DelegationProtocolText);
+            var protocolText = Owner.IsMainAgent ? DelegationProtocolMainText : DelegationProtocolSubText;
+            var protocolFragment = new Fragment(Guid.NewGuid().ToString(), protocolText);
             var protocolMessage = new Message(Guid.NewGuid().ToString(), AuthorRole.User, new[] { protocolFragment });
             protocolMessage.Tags.Add("delegation-protocol");
             protocolMessage.Owner = this;
@@ -330,9 +397,10 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
     /// </summary>
     private ContextOperationContainer BuildGrillSubset(ContextOperationContainer operations)
     {
+        // ADR 0042：文件窗口段按 bool 注入（默认 false 不注入）
         var grillSubsetText = FormatText + "\n\n"
             + RuleToolDisciplineText.Replace(SubmitInquiryClause, "") + "\n\n"
-            + RuleFileWindowText + "\n\n"
+            + (IsFileWindowEnabled() ? RuleFileWindowText + "\n\n" : "")
             + RuleWorkspaceText + "\n\n"
             + RuleShellText;
 
@@ -340,8 +408,23 @@ public sealed class InstructionModule : CoreModuleBase, IContextContributor, IEx
         var message = new Message(Guid.NewGuid().ToString(), AuthorRole.System, new[] { fragment });
         message.Tags.Add("grill-subset");
         var entry = new SingleMessageEntry(Guid.NewGuid().ToString(), message);
-        operations.Add(new InjectOperation("instruction", entry));
+        // I6a：GrillSubset 是基础指令裁剪版（临时 agent 唯一 system），注入 system section 保持首条。
+        operations.Add(new InjectOperation("system", entry));
         return operations;
+    }
+
+    /// <summary>
+    /// 文件窗口启用开关（ADR 0042）：确保惰性冻结后读取冻结值。
+    /// 时序假设：首次指令构建晚于 agent 全部配置合并（构造 InitialMerge + 各新建路径最终 Remerge），
+    /// 故 `EnsureFileWindowEnabled` 拉取到的即最终合并配置值；此后 agent 生命周期内不变。
+    /// </summary>
+    private bool IsFileWindowEnabled()
+    {
+        var registry = Owner?.ToolRegistry;
+        if (registry is null)
+            return false;
+        registry.EnsureFileWindowEnabled();
+        return registry.FileWindowEnabled;
     }
 
     // ===== IExternallyEditable（外部编辑，ADR 0033）=====

@@ -11,8 +11,16 @@ namespace Orange.Ams.Tests;
 /// <summary>
 /// BasicTools 移植 + 框架扩展单元测试。
 /// </summary>
+[Collection("ams-tests")]
 public class BasicToolsTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public BasicToolsTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     // ═══════════════════════════════════════════
     //  框架扩展测试
     // ═══════════════════════════════════════════
@@ -146,23 +154,13 @@ public class BasicToolsTests
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void FileWindowModule_GetVisibleTools_未加载_返回空集合()
+    public void FileWindowModule_静态化_不再贡献工具可见性()
     {
-        var module = new FileWindowModule("wid123", "/test/file.cs", "/test", 1, 120, 200, "UTF-8");
-
-        Assert.Empty(module.GetVisibleTools());
-    }
-
-    [Fact]
-    public void FileWindowModule_GetVisibleTools_已加载_返回两个工具名()
-    {
+        // ADR 0041：窗口模块不再实现 IToolVisibilityContributor（file-read 包由 Role 白名单静态提供）
         var module = new FileWindowModule("wid123", "/test/file.cs", "/test", 1, 120, 200, "UTF-8");
         module.LoadWindow("content");
 
-        var visible = module.GetVisibleTools();
-        Assert.Contains("basis_AdjustFileWindow", visible);
-        Assert.Contains("basis_CloseFileWindow", visible);
-        Assert.Equal(2, visible.Count);
+        Assert.IsNotType<Orange.Ams.Tools.IToolVisibilityContributor>(module, exactMatch: false);
     }
 
     [Fact]
@@ -215,11 +213,10 @@ public class BasicToolsTests
     //  BasicTools 工具测试
     // ═══════════════════════════════════════════
 
-    /// <summary>创建临时目录作为 WorkspaceRoot，返回 (agent, tempDir)。</summary>
-    private static (Agent agent, string tempDir) CreateAgentWithTempWorkspace()
+    /// <summary>创建虚拟根下临时目录作为 WorkspaceRoot，返回 (agent, tempDir)。</summary>
+    private (Agent agent, string tempDir) CreateAgentWithTempWorkspace()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), "ams-test-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(tempDir);
+        var tempDir = _fixture.CreateTempDir("ams-test");
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(tempDir);
         return (agent, tempDir);
     }
@@ -236,7 +233,7 @@ public class BasicToolsTests
         var filePath = Path.Combine(tempDir, "test_txt");
         File.WriteAllText(filePath, "line1\nline2\nline3\n");
 
-        var result = BasicTools.OpenFileWindow("test_txt", context: CreateContext(agent));
+        var result = FileReadTools.OpenFileWindow("test_txt", context: CreateContext(agent));
 
         var json = AssertNotError(result);
         Assert.Contains("windowId", json);
@@ -248,7 +245,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.OpenFileWindow("nonexistent.txt", context: CreateContext(agent));
+        var result = FileReadTools.OpenFileWindow("nonexistent.txt", context: CreateContext(agent));
 
         AssertError(result, "文件不存在");
     }
@@ -259,7 +256,7 @@ public class BasicToolsTests
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         File.WriteAllText(Path.Combine(tempDir, "empty.txt"), "");
 
-        var result = BasicTools.OpenFileWindow("empty.txt", context: CreateContext(agent));
+        var result = FileReadTools.OpenFileWindow("empty.txt", context: CreateContext(agent));
 
         AssertError(result, "文件为空");
     }
@@ -273,11 +270,11 @@ public class BasicToolsTests
         var filePath = Path.Combine(tempDir, "multi.txt");
         File.WriteAllLines(filePath, Enumerable.Range(1, 100).Select(i => $"line{i}"));
 
-        BasicTools.OpenFileWindow("multi.txt", context: CreateContext(agent));
+        FileReadTools.OpenFileWindow("multi.txt", context: CreateContext(agent));
         var module = agent.GetModules<FileWindowModule>()[0];
         var windowId = module.WindowId;
 
-        var result = BasicTools.AdjustFileWindow(windowId, 50, context: CreateContext(agent));
+        var result = FileReadTools.AdjustFileWindow(windowId, 50, context: CreateContext(agent));
 
         AssertNotError(result);
         Assert.Equal(50, module.StartLine);
@@ -288,9 +285,68 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.AdjustFileWindow("nonexistent", 1, context: CreateContext(agent));
+        var result = FileReadTools.AdjustFileWindow("nonexistent", 1, context: CreateContext(agent));
 
         AssertError(result, "文件窗口不存在");
+    }
+
+    [Fact]
+    public void AdjustFileWindow_移动不连续位置_返回Error()
+    {
+        var (agent, tempDir) = CreateAgentWithTempWorkspace();
+        var filePath = Path.Combine(tempDir, "multi.txt");
+        File.WriteAllLines(filePath, Enumerable.Range(1, 600).Select(i => $"line{i}"));
+
+        FileReadTools.OpenFileWindow("multi.txt", lineCount: 300, context: CreateContext(agent));
+        var module = agent.GetModules<FileWindowModule>()[0];
+        var windowId = module.WindowId;
+        Assert.Equal(1, module.StartLine);
+
+        // 移动：目标范围 [300,600] 与当前范围 [1,300] 无包含关系 → 拒绝（应新开窗口）
+        var result = FileReadTools.AdjustFileWindow(windowId, 300, context: CreateContext(agent));
+
+        AssertError(result, "无包含关系");
+        Assert.Equal(1, module.StartLine); // 窗口未被修改
+    }
+
+    [Fact]
+    public void AdjustFileWindow_扩大为超集_成功()
+    {
+        var (agent, tempDir) = CreateAgentWithTempWorkspace();
+        var filePath = Path.Combine(tempDir, "multi.txt");
+        File.WriteAllLines(filePath, Enumerable.Range(1, 600).Select(i => $"line{i}"));
+
+        FileReadTools.OpenFileWindow("multi.txt", startLine: 100, lineCount: 100, context: CreateContext(agent));
+        var module = agent.GetModules<FileWindowModule>()[0];
+        var windowId = module.WindowId;
+        Assert.Equal(100, module.StartLine);
+
+        // 扩大：新范围 [1,300] 包含旧范围 [100,199]
+        var result = FileReadTools.AdjustFileWindow(windowId, 1, lineCount: 300, context: CreateContext(agent));
+
+        AssertNotError(result);
+        Assert.Equal(1, module.StartLine);
+        Assert.Equal(300, module.LineCount);
+    }
+
+    [Fact]
+    public void AdjustFileWindow_缩小为子集_成功()
+    {
+        var (agent, tempDir) = CreateAgentWithTempWorkspace();
+        var filePath = Path.Combine(tempDir, "multi.txt");
+        File.WriteAllLines(filePath, Enumerable.Range(1, 600).Select(i => $"line{i}"));
+
+        FileReadTools.OpenFileWindow("multi.txt", lineCount: 300, context: CreateContext(agent));
+        var module = agent.GetModules<FileWindowModule>()[0];
+        var windowId = module.WindowId;
+        Assert.Equal(1, module.StartLine);
+
+        // 缩小：新范围 [100,199] 为旧范围 [1,300] 的子集
+        var result = FileReadTools.AdjustFileWindow(windowId, 100, lineCount: 100, context: CreateContext(agent));
+
+        AssertNotError(result);
+        Assert.Equal(100, module.StartLine);
+        Assert.Equal(100, module.LineCount);
     }
 
     // ── CloseFileWindow ──
@@ -302,16 +358,15 @@ public class BasicToolsTests
         var filePath = Path.Combine(tempDir, "test_txt");
         File.WriteAllText(filePath, "content\n");
 
-        BasicTools.OpenFileWindow("test_txt", context: CreateContext(agent));
+        FileReadTools.OpenFileWindow("test_txt", context: CreateContext(agent));
         var module = agent.GetModules<FileWindowModule>()[0];
 
-        var result = BasicTools.CloseFileWindow(module.WindowId, "任务完成", CreateContext(agent));
+        var result = FileReadTools.CloseFileWindow(module.WindowId, "任务完成", CreateContext(agent));
         var json = AssertNotError(result);
 
         // 模块完全删除
         Assert.Empty(agent.GetModules<FileWindowModule>());
         Assert.DoesNotContain(agent.ContextManager!.GetContributors(), c => c == module);
-        Assert.DoesNotContain(agent.ToolRegistry!.GetVisibilityContributors(), c => c == module);
         // 返回值含元数据
         Assert.Contains("window", json);
         Assert.Contains("relativePath", json);
@@ -323,7 +378,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.CloseFileWindow("nonexistent", "测试", CreateContext(agent));
+        var result = FileReadTools.CloseFileWindow("nonexistent", "测试", CreateContext(agent));
 
         AssertError(result, "文件窗口不存在");
     }
@@ -335,7 +390,7 @@ public class BasicToolsTests
     {
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.WriteFile("new.txt", "hello world", CreateContext(agent));
+        var result = FileOpTools.WriteFile("new.txt", "hello world", CreateContext(agent));
 
         var json = AssertNotError(result);
         Assert.Contains("written", json);
@@ -347,7 +402,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.WriteFile("../escape.txt", "content", CreateContext(agent));
+        var result = FileOpTools.WriteFile("../escape.txt", "content", CreateContext(agent));
 
         AssertError(result, "安全限制");
     }
@@ -360,7 +415,7 @@ public class BasicToolsTests
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         File.WriteAllText(Path.Combine(tempDir, "replace.txt"), "foo bar baz");
 
-        var result = BasicTools.ReplaceInFile("replace.txt", "bar", "QUX", CreateContext(agent));
+        var result = FileOpTools.ReplaceInFile("replace.txt", "bar", "QUX", CreateContext(agent));
 
         var json = AssertNotError(result);
         Assert.Contains("replaced", json);
@@ -373,7 +428,7 @@ public class BasicToolsTests
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         File.WriteAllText(Path.Combine(tempDir, "replace.txt"), "foo bar baz");
 
-        var result = BasicTools.ReplaceInFile("replace.txt", "xyz", "QUX", CreateContext(agent));
+        var result = FileOpTools.ReplaceInFile("replace.txt", "xyz", "QUX", CreateContext(agent));
 
         AssertError(result, "未找到匹配");
     }
@@ -384,7 +439,7 @@ public class BasicToolsTests
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         File.WriteAllText(Path.Combine(tempDir, "replace.txt"), "foo foo foo");
 
-        var result = BasicTools.ReplaceInFile("replace.txt", "foo", "bar", CreateContext(agent));
+        var result = FileOpTools.ReplaceInFile("replace.txt", "foo", "bar", CreateContext(agent));
 
         AssertError(result, "不唯一");
     }
@@ -395,7 +450,7 @@ public class BasicToolsTests
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         File.WriteAllText(Path.Combine(tempDir, "replace.txt"), "L1| content\nL2| more");
 
-        var result = BasicTools.ReplaceInFile("replace.txt", "L1| content", "replaced", CreateContext(agent));
+        var result = FileOpTools.ReplaceInFile("replace.txt", "L1| content", "replaced", CreateContext(agent));
 
         AssertError(result, "行号标记");
     }
@@ -409,7 +464,7 @@ public class BasicToolsTests
         File.WriteAllText(Path.Combine(tempDir, "a.txt"), "");
         Directory.CreateDirectory(Path.Combine(tempDir, "subdir"));
 
-        var result = BasicTools.ListDirectory(".", context: CreateContext(agent));
+        var result = FileOpTools.ListDirectory(".", context: CreateContext(agent));
 
         var json = AssertNotError(result);
         Assert.Contains("a.txt", json);
@@ -421,7 +476,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.ListDirectory("nonexistent", context: CreateContext(agent));
+        var result = FileOpTools.ListDirectory("nonexistent", context: CreateContext(agent));
 
         AssertError(result, "目录不存在");
     }
@@ -433,7 +488,7 @@ public class BasicToolsTests
     {
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.CreateDirectory("a/b/c", CreateContext(agent));
+        var result = FileOpTools.CreateDirectory("a/b/c", CreateContext(agent));
 
         AssertNotError(result);
         Assert.True(Directory.Exists(Path.Combine(tempDir, "a/b/c")));
@@ -444,7 +499,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.CreateDirectory("../escape", CreateContext(agent));
+        var result = FileOpTools.CreateDirectory("../escape", CreateContext(agent));
 
         AssertError(result, "安全限制");
     }
@@ -458,7 +513,7 @@ public class BasicToolsTests
         var filePath = Path.Combine(tempDir, "delete.txt");
         File.WriteAllText(filePath, "content");
 
-        var result = BasicTools.DeleteFile("delete.txt", CreateContext(agent));
+        var result = FileOpTools.DeleteFile("delete.txt", CreateContext(agent));
 
         AssertNotError(result);
         Assert.False(File.Exists(filePath));
@@ -469,7 +524,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.DeleteFile("nonexistent.txt", CreateContext(agent));
+        var result = FileOpTools.DeleteFile("nonexistent.txt", CreateContext(agent));
 
         AssertError(result, "文件不存在");
     }
@@ -479,7 +534,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.DeleteFile("../escape.txt", CreateContext(agent));
+        var result = FileOpTools.DeleteFile("../escape.txt", CreateContext(agent));
 
         AssertError(result, "安全限制");
     }
@@ -493,7 +548,7 @@ public class BasicToolsTests
         File.WriteAllText(Path.Combine(tempDir, "a.cs"), "");
         File.WriteAllText(Path.Combine(tempDir, "b.txt"), "");
 
-        var result = BasicTools.SearchFiles("*.cs", context: CreateContext(agent));
+        var result = FileFindTools.SearchFiles("*.cs", context: CreateContext(agent));
 
         var json = AssertNotError(result);
         Assert.Contains("a.cs", json);
@@ -505,7 +560,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.SearchFiles("*.cs", "nonexistent", context: CreateContext(agent));
+        var result = FileFindTools.SearchFiles("*.cs", "nonexistent", context: CreateContext(agent));
 
         AssertError(result, "目录不存在");
     }
@@ -519,7 +574,7 @@ public class BasicToolsTests
         File.WriteAllLines(Path.Combine(tempDir, "search.txt"),
             new[] { "line1", "target", "line3", "line4", "line5" });
 
-        var result = BasicTools.SearchContent("target", context: CreateContext(agent));
+        var result = FileFindTools.SearchContent("target", context: CreateContext(agent));
 
         var json = AssertNotError(result);
         Assert.Contains("target", json);
@@ -531,7 +586,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.SearchContent("query", "nonexistent", context: CreateContext(agent));
+        var result = FileFindTools.SearchContent("query", "nonexistent", context: CreateContext(agent));
 
         AssertError(result, "目录不存在");
     }
@@ -543,7 +598,7 @@ public class BasicToolsTests
     {
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
 
-        var result = BasicTools.GetWorkspaceInfo(CreateContext(agent));
+        var result = WorkspaceTools.GetWorkspaceInfo(CreateContext(agent));
 
         var json = SerializeResult(result);
         Assert.Contains(tempDir.Replace("\\", "/"), json);
@@ -555,9 +610,9 @@ public class BasicToolsTests
     {
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         File.WriteAllText(Path.Combine(tempDir, "test_txt"), "content\n");
-        BasicTools.OpenFileWindow("test_txt", context: CreateContext(agent));
+        FileReadTools.OpenFileWindow("test_txt", context: CreateContext(agent));
 
-        var result = BasicTools.GetWorkspaceInfo(CreateContext(agent));
+        var result = WorkspaceTools.GetWorkspaceInfo(CreateContext(agent));
 
         var json = SerializeResult(result);
         Assert.Contains("openWindows", json);
@@ -571,7 +626,7 @@ public class BasicToolsTests
     {
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
 
-        var result = await BasicTools.ExecuteShell(
+        var result = await ShellTools.ExecuteShell(
             OperatingSystem.IsWindows() ? "echo hello" : "echo hello",
             context: CreateContext(agent));
 
@@ -584,7 +639,7 @@ public class BasicToolsTests
     {
         var (agent, _) = CreateAgentWithTempWorkspace();
 
-        var result = await BasicTools.ExecuteShell(
+        var result = await ShellTools.ExecuteShell(
             OperatingSystem.IsWindows() ? "ping -n 100 127.0.0.1" : "sleep 100",
             timeoutSeconds: 1,
             context: CreateContext(agent));
@@ -606,7 +661,7 @@ public class BasicToolsTests
         File.WriteAllText(skillFile, "辅助文档内容\n");
 
         // skill 内容禁止经通用文件窗口读取（一律走 ReadSkill 受控注入）
-        var result = BasicTools.OpenFileWindow(".ams/skills/gw/reference.md", context: CreateContext(agent));
+        var result = FileReadTools.OpenFileWindow(".ams/skills/gw/reference.md", context: CreateContext(agent));
         AssertError(result, "文件不存在");
     }
 
@@ -618,7 +673,7 @@ public class BasicToolsTests
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         File.WriteAllText(file, "敏感内容\n");
 
-        var result = BasicTools.OpenFileWindow(".ams/archives/secret.txt", context: CreateContext(agent));
+        var result = FileReadTools.OpenFileWindow(".ams/archives/secret.txt", context: CreateContext(agent));
         AssertError(result, "文件不存在");
     }
 
@@ -632,7 +687,7 @@ public class BasicToolsTests
         Directory.CreateDirectory(Path.Combine(skillDir, "scripts"));
         File.WriteAllText(Path.Combine(skillDir, "scripts", "verify.sh"), "echo ok");
 
-        var result = BasicTools.ListDirectory(".ams/skills/gw", context: CreateContext(agent));
+        var result = FileOpTools.ListDirectory(".ams/skills/gw", context: CreateContext(agent));
         var json = AssertNotError(result);
         Assert.Contains("SKILL.md", json);
         Assert.Contains("scripts", json);
@@ -645,7 +700,7 @@ public class BasicToolsTests
         Directory.CreateDirectory(Path.Combine(tempDir, ".ams", "skills"));
         File.WriteAllText(Path.Combine(tempDir, "normal.txt"), "内容");
 
-        var result = BasicTools.ListDirectory(".", context: CreateContext(agent));
+        var result = FileOpTools.ListDirectory(".", context: CreateContext(agent));
         var json = AssertNotError(result);
         // .ams 从根目录概览隐藏；普通文件可见
         Assert.DoesNotContain(".ams", json);
@@ -660,7 +715,7 @@ public class BasicToolsTests
         Directory.CreateDirectory(skillDir);
         File.WriteAllText(Path.Combine(skillDir, "SKILL.md"), "---\nname: G\ndescription: d\n---\n\n专有标记词TARGET");
 
-        var result = BasicTools.SearchContent("TARGET", context: CreateContext(agent));
+        var result = FileFindTools.SearchContent("TARGET", context: CreateContext(agent));
         var json = AssertNotError(result);
         Assert.Contains("SKILL.md", json);
     }
@@ -671,7 +726,7 @@ public class BasicToolsTests
         var (agent, tempDir) = CreateAgentWithTempWorkspace();
         Directory.CreateDirectory(Path.Combine(tempDir, ".ams", "skills"));
 
-        var result = BasicTools.WriteFile(".ams/skills/evil.md", "内容", CreateContext(agent));
+        var result = FileOpTools.WriteFile(".ams/skills/evil.md", "内容", CreateContext(agent));
         AssertError(result, "受保护目录");
     }
 

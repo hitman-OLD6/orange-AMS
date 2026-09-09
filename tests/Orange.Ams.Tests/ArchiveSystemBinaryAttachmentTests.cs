@@ -1,20 +1,16 @@
+using Orange.Ams.Tests.TestHelpers;
 using Xunit;
 
 namespace Orange.Ams.Tests;
 
-public sealed class ArchiveSystemBinaryAttachmentTests : IDisposable
+[Collection("ams-tests")]
+public sealed class ArchiveSystemBinaryAttachmentTests
 {
     private readonly string _tmpDir;
 
-    public ArchiveSystemBinaryAttachmentTests()
+    public ArchiveSystemBinaryAttachmentTests(TestTempDirFixture fixture)
     {
-        _tmpDir = Path.Combine(Path.GetTempPath(), $"archive_binary_test_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_tmpDir);
-    }
-
-    public void Dispose()
-    {
-        try { Directory.Delete(_tmpDir, recursive: true); } catch { }
+        _tmpDir = fixture.CreateTempDir("archive-binary");
     }
 
     [Fact]

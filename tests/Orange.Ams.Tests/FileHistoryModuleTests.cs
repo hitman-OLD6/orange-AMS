@@ -1,8 +1,7 @@
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Tests.TestHelpers;
 using Xunit;
-
-using SubAgentBackendModule = Orange.Ams.SubAgentBackendModule;
 
 namespace Orange.Ams.Tests;
 
@@ -11,20 +10,14 @@ namespace Orange.Ams.Tests;
 /// UndoFile（权限校验/逆操作写盘/redo 入栈）、UndoDelegation（权限/批量）、
 /// ListOperations 与 GetVisibleTools 三态可见性。
 /// </summary>
-public class FileHistoryModuleTests : IDisposable
+[Collection("ams-tests")]
+public class FileHistoryModuleTests
 {
-    private readonly string _tempRoot =
-        Path.Combine(Path.GetTempPath(), "ams-fhm-" + Guid.NewGuid().ToString("N"));
+    private readonly string _tempRoot;
 
-    public FileHistoryModuleTests()
+    public FileHistoryModuleTests(TestTempDirFixture fixture)
     {
-        Directory.CreateDirectory(_tempRoot);
-    }
-
-    public void Dispose()
-    {
-        if (Directory.Exists(_tempRoot))
-            Directory.Delete(_tempRoot, recursive: true);
+        _tempRoot = fixture.CreateTempDir("ams-fhm");
     }
 
     private Agent CreateAgent() => TestAgentFactory.CreateWithWorkspaceRoot(_tempRoot);
@@ -239,20 +232,17 @@ public class FileHistoryModuleTests : IDisposable
         var parent = CreateAgent();
         var module = GetModule(parent);
 
-        // 注册委托后端（DelegationId = "del-1"）并重建映射（GetBackends 依赖 _backends）
-        var backend = new SubAgentBackendModule("del-1", "CodeAnalysis", "CodeAnalyzerRole");
-        parent.RegisterBackendModule(backend);
-        parent.DelegationHandler!.RebuildMappings(parent);
-        Assert.Contains(backend, parent.DelegationHandler!.GetBackends());
+        // 注册委托句柄（AT 句柄树，DelegationId = "del-1"）
+        parent.AgentTask ??= new AgentTask(parent);
+        var childAgentId = Guid.NewGuid();
+        parent.AgentTask.CreateAgentHandle(parent.MainHandle!, "del-1", null).SetTargetAgentId(childAgentId);
 
         var file1 = Path.Combine(_tempRoot, "f1.txt");
         var file2 = Path.Combine(_tempRoot, "f2.txt");
         File.WriteAllText(file1, "base1");
         File.WriteAllText(file2, "base2");
 
-        // 子 agent（ChildAgentId 匹配）经委托修改两个文件：模拟 WriteFile 已写磁盘 + 投递操作
-        var childAgentId = Guid.NewGuid();
-        backend.ChildAgentId = childAgentId;
+        // 子 agent（TargetAgentId 匹配）经委托修改两个文件：模拟 WriteFile 已写磁盘 + 投递操作
         var childId = childAgentId.ToString("N");
         File.WriteAllText(file1, "new1");
         File.WriteAllText(file2, "new2");
@@ -278,9 +268,8 @@ public class FileHistoryModuleTests : IDisposable
     {
         var parent = CreateAgent();
         var module = GetModule(parent);
-        var backend = new SubAgentBackendModule("del-2", "CodeAnalysis", "CodeAnalyzerRole");
-        parent.RegisterBackendModule(backend);
-        parent.DelegationHandler!.RebuildMappings(parent);
+        parent.AgentTask ??= new AgentTask(parent);
+        parent.AgentTask.CreateAgentHandle(parent.MainHandle!, "del-2", null).SetTargetAgentId(Guid.NewGuid());
 
         var file = Path.Combine(_tempRoot, "mixed.txt");
         File.WriteAllText(file, "base");
@@ -334,44 +323,13 @@ public class FileHistoryModuleTests : IDisposable
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void GetVisibleTools_无记录无委托_空集()
+    public void FileHistory_静态化_不随记录状态改变可见性()
     {
+        // ADR 0041：FileHistoryModule 不再贡献工具可见性——file-history 包工具由 Role 白名单静态提供，
+        // 不适用状态调用靠工具内部校验返回错误。此处验证模块不再暴露 GetVisibleTools（接口已移除）。
         var agent = CreateAgent();
         var module = GetModule(agent);
 
-        Assert.Empty(module.GetVisibleTools());
-    }
-
-    [Fact]
-    public void GetVisibleTools_有记录_包含撤销与列出()
-    {
-        var agent = CreateAgent();
-        var module = GetModule(agent);
-        var file = Path.Combine(_tempRoot, "vis.txt");
-        File.WriteAllText(file, "base");
-        Assert.True(module.ApplyOperation(file, WriteOp(agent.Id.ToString("N"), null, "new", "base"), "base"));
-
-        var tools = module.GetVisibleTools();
-
-        Assert.Contains("ams_UndoFileChange", tools);
-        Assert.Contains("ams_ListFileOperations", tools);
-        Assert.DoesNotContain("UndoDelegation", tools);
-    }
-
-    [Fact]
-    public void GetVisibleTools_有活跃委托_叠加UndoDelegation()
-    {
-        var agent = CreateAgent();
-        var module = GetModule(agent);
-        var backend = new SubAgentBackendModule("del-3", "CodeAnalysis", "CodeAnalyzerRole");
-        agent.RegisterBackendModule(backend);
-        agent.DelegationHandler!.RebuildMappings(agent);
-
-        var tools = module.GetVisibleTools();
-
-        Assert.Contains("ams_UndoDelegation", tools);
-        // 无操作记录时仍不显示撤销/列出
-        Assert.DoesNotContain("ams_UndoFileChange", tools);
-        Assert.DoesNotContain("ams_ListFileOperations", tools);
+        Assert.IsNotType<Orange.Ams.Tools.IToolVisibilityContributor>(module, exactMatch: false);
     }
 }

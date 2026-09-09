@@ -11,6 +11,7 @@ public sealed class InMemoryArchiveStore : IArchiveStore
     private readonly Dictionary<string, JsonObject> _archives = new();
     private ArchiveIndex? _index;
     private readonly Dictionary<Guid, ArchiveMeta> _metas = new();
+    private readonly Dictionary<Guid, JsonObject> _snapshots = new();
     private readonly Lock _lock = new();
 
     /// <inheritdoc />
@@ -138,6 +139,65 @@ public sealed class InMemoryArchiveStore : IArchiveStore
     }
 
     /// <inheritdoc />
+    public void SaveSnapshot(Guid mainAgentId, JsonObject snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_lock)
+        {
+            // 深拷贝避免外部修改影响存储
+            _snapshots[mainAgentId] = JsonNode.Parse(snapshot.ToJsonString())!.AsObject();
+        }
+    }
+
+    /// <inheritdoc />
+    public JsonObject? LoadSnapshot(Guid mainAgentId)
+    {
+        lock (_lock)
+        {
+            if (!_snapshots.TryGetValue(mainAgentId, out var data))
+                return null;
+            // 返回深拷贝避免外部修改影响存储
+            return JsonNode.Parse(data.ToJsonString())!.AsObject();
+        }
+    }
+
+    /// <inheritdoc />
+    public bool DeleteSubAgentArchives(Guid mainAgentId, Guid subAgentId)
+    {
+        lock (_lock)
+        {
+            // 内存存储不区分嵌套路径（存档键 = {agentId}#{version}），删除该子 agent 全部版本即覆盖递归后代
+            var keysToRemove = _archives.Keys
+                .Where(k => ArchiveIdFormatter.TryParse(k, out var agentId, out _) && agentId == subAgentId)
+                .ToList();
+            foreach (var key in keysToRemove)
+                _archives.Remove(key);
+
+            // 从主 agent meta 的子树移除该子 agent
+            if (_metas.TryGetValue(mainAgentId, out var meta))
+                RemoveChildFromMeta(meta, subAgentId);
+
+            return true;
+        }
+    }
+
+    /// <summary>递归从 meta 子树移除指定子 agent 节点。</summary>
+    private static void RemoveChildFromMeta(ArchiveMeta meta, Guid subAgentId)
+    {
+        meta.Children.RemoveAll(c => c.AgentId == subAgentId);
+        foreach (var child in meta.Children)
+            RemoveChildFromMeta(child, subAgentId);
+    }
+
+    /// <summary>递归从 meta 子条目子树移除指定子 agent 节点。</summary>
+    private static void RemoveChildFromMeta(MetaChildEntry entry, Guid subAgentId)
+    {
+        entry.Children.RemoveAll(c => c.AgentId == subAgentId);
+        foreach (var child in entry.Children)
+            RemoveChildFromMeta(child, subAgentId);
+    }
+
+    /// <inheritdoc />
     public bool DeleteMainAgentArchive(Guid mainAgentId)
     {
         lock (_lock)
@@ -150,6 +210,7 @@ public sealed class InMemoryArchiveStore : IArchiveStore
                 _archives.Remove(key);
 
             _metas.Remove(mainAgentId);
+            _snapshots.Remove(mainAgentId);
 
             // 从 index 移除
             if (_index is not null)
@@ -186,11 +247,35 @@ public sealed class InMemoryArchiveStore : IArchiveStore
                 // 最新版本是否为自动存档（AutoSave 归档原因）
                 var isAuto = _archives.TryGetValue(archiveId, out var data)
                     && data.GetNullableString("archiveReason") == ArchiveReason.AutoSave.ToString();
+
+                // 从最新存档 modules 提取 roleId/title（与 FileSystemArchiveStore.ExtractMainAgentEntry 对齐，review 第二轮一般 #2 修复）
+                string roleId = "Unknown";
+                string title = "";
+                if (data is not null)
+                {
+                    var modulesArray = data.GetArray("modules");
+                    if (modulesArray is not null)
+                    {
+                        foreach (var item in modulesArray)
+                        {
+                            if (item is not JsonObject moduleObj)
+                                continue;
+                            var typeName = moduleObj.GetNullableString("typeName");
+                            var moduleData = moduleObj.GetObject("data");
+                            if (typeName == "RoleModule")
+                                roleId = moduleData?.GetNullableString("roleId") ?? "Unknown";
+                            else if (typeName == "AtTitleModule")
+                                title = moduleData?.GetNullableString("title") ?? "";
+                        }
+                    }
+                }
+
                 index.MainAgents.Add(new MainAgentEntry
                 {
                     AgentId = agentId,
-                    DisplayName = $"Agent ({agentId.ToString("N")[..8]})",
-                    AgentType = "Unknown",
+                    DisplayName = $"{roleId} ({agentId.ToString("N")[..8]})",
+                    Title = title,
+                    AgentType = roleId,
                     CreatedAt = DateTimeOffset.UtcNow,
                     LastArchivedAt = DateTimeOffset.UtcNow,
                     LatestArchiveId = archiveId,
@@ -201,4 +286,5 @@ public sealed class InMemoryArchiveStore : IArchiveStore
             return index;
         }
     }
+
 }

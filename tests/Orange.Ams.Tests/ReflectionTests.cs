@@ -15,9 +15,16 @@ namespace Orange.Ams.Tests;
 /// ReflectorRole 定义注册、特制编辑工具流程（打开生成草稿 → 替换 → 定稿版本递增）、
 /// 兜底片段编辑门控、ReflectionAgentFactory 反思 agent 生成（Role 切换 + 反思模式 + 反思对象注入）。
 /// </summary>
+[Collection("ams-tests")]
 public class ReflectionTests
 {
+    private readonly TestTempDirFixture _fixture;
     private static readonly JsonSerializerOptions JsonOpts = DefinitionsJsonOptions.Options;
+
+    public ReflectionTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
 
     // ═══════════════ ReflectorRole 定义 ═══════════════
 
@@ -29,15 +36,15 @@ public class ReflectionTests
         Assert.NotNull(definition);
         Assert.Equal("提示词反思者", definition!.Name);
 
-        Assert.Contains("ams_OpenPromptFragment", definition.AllowedToolNames);
-        Assert.Contains("ams_ReplaceInPromptFragment", definition.AllowedToolNames);
-        Assert.Contains("ams_RewritePromptFragment", definition.AllowedToolNames);
-        Assert.Contains("ams_CommitPromptDraft", definition.AllowedToolNames);
-        Assert.Contains("ams_FinishReflection", definition.AllowedToolNames);
+        Assert.Contains("reflection_OpenPromptFragment", definition.AllowedToolNames);
+        Assert.Contains("reflection_ReplaceInPromptFragment", definition.AllowedToolNames);
+        Assert.Contains("reflection_RewritePromptFragment", definition.AllowedToolNames);
+        Assert.Contains("reflection_CommitPromptDraft", definition.AllowedToolNames);
+        Assert.Contains("reflection_FinishReflection", definition.AllowedToolNames);
 
         // 不含业务/委托工具
-        Assert.DoesNotContain("ams_SubmitDelegation", definition.AllowedToolNames);
-        Assert.DoesNotContain("ams_SubmitReport", definition.AllowedToolNames);
+        Assert.DoesNotContain("delegation_SubmitDelegation", definition.AllowedToolNames);
+        Assert.DoesNotContain("delegation_SubmitReport", definition.AllowedToolNames);
         Assert.Empty(definition.AllowedDelegationTypes);
     }
 
@@ -177,12 +184,12 @@ public class ReflectionTests
 
     // ═══════════════ 辅助 ═══════════════
 
-    private static string NewRoot()
-        => Path.Combine(Path.GetTempPath(), "ams_reflect_test_" + Guid.NewGuid().ToString("N"));
+    private string NewRoot()
+        => _fixture.CreateTempDir("ams-reflect");
 
     private static void DeleteRoot(string root)
     {
-        try { Directory.Delete(root, true); } catch { }
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
     }
 
     /// <summary>配置管理器（临时目录）+ 注册 TestRole 来源 + 写片段文件，返回 prompts 目录。</summary>

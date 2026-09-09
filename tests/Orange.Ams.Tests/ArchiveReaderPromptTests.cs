@@ -42,11 +42,11 @@ public class ArchiveReaderPromptTests : IDisposable
         return (AgentBuilder.Create(options), toolRegistry);
     }
 
-    /// <summary>构造已注册（Owner 非空）+ 已汇报 + 已设归档 ID 的 SubAgentBackendModule。</summary>
-    private static SubAgentBackendModule CreateReportedBackend(
+    /// <summary>构造已注册（Owner 非空）+ 已汇报 + 已设归档 ID 的模块类委托后端。</summary>
+    private static InternalDelegationBackendModule CreateReportedBackend(
         Agent agent, string reportTypeId, string? childArchiveId)
     {
-        var backend = new SubAgentBackendModule(
+        var backend = new InternalDelegationBackendModule(
             "del-archive-reader", "DebugSubAgentDelegation", "DebugTargetRole");
         agent.RegisterBackendModule(backend);
         backend.SetChildArchiveId(childArchiveId);
@@ -170,7 +170,7 @@ public class ArchiveReaderPromptTests : IDisposable
         var archiveId = $"{childAgentId}#5";
 
         // 不注册到 agent（Owner 为 null）→ 回退 `.ams/archives/{子}/{version}.json`
-        var backend = new SubAgentBackendModule(
+        var backend = new InternalDelegationBackendModule(
             "del-no-owner", "DebugSubAgentDelegation", "DebugTargetRole");
         backend.SetChildArchiveId(archiveId);
         backend.WriteReport("Failure", """{"result":"x"}""");

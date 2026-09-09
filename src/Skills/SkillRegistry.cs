@@ -52,12 +52,13 @@ public static class SkillRegistry
 
     /// <summary>
     /// 将 Skill 注入到指定 Agent（窗口化 SkillModule 注册）。文件型从缓存/文件读取，MCP 型经 GetPromptAsync。
-    /// 已打开则跳过。共享方法：SkillTools / SubAgentBackendSystem / McpEnhancedBackendSystem 复用。
+    /// 已打开且缓存有效则跳过（返回 false）；已打开但缓存失效（CacheInvalidated）→ 从源异步刷新缓存并清除标记（I4）。
+    /// 共享方法：SkillTools / SubAgentBackendSystem / McpEnhancedBackendSystem 复用。
     /// </summary>
     /// <param name="agent">目标 Agent。</param>
     /// <param name="skillId">Skill 标识。</param>
     /// <param name="ct">取消令牌。</param>
-    /// <returns>是否成功打开（false = 已打开 / 不存在 / 失败）。</returns>
+    /// <returns>是否成功打开/刷新（false = 已打开且缓存有效 / 不存在 / 失败）。</returns>
     public static async Task<bool> LoadIntoAgentAsync(Agent agent, string skillId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(agent);
@@ -65,55 +66,30 @@ public static class SkillRegistry
 
         try
         {
-            // 检查是否已打开
+            // 已打开：缓存失效则从源异步刷新，否则跳过
             var existing = agent.GetModules<SkillModule>().FirstOrDefault(m => m.SkillId == skillId);
             if (existing is not null)
-                return false;
-
-            string? content;
-            string name;
-
-            // 来源 1：全局 SkillRegistry（文件型）——优先用缓存内容，缺省读文件
-            var entry = Get(skillId);
-            if (entry is FileSkillEntry fileEntry)
             {
-                content = fileEntry.Content;
-                if (content is null)
-                {
-                    content = await File.ReadAllTextAsync(fileEntry.FilePath, ct).ConfigureAwait(false);
-                    content = StripFrontMatter(content);
-                }
-                name = fileEntry.Name;
-            }
-            else if (entry is null)
-            {
-                // 来源 2：Agent 级 McpConnectionModule（MCP 型）
-                var connModule = agent.GetModule<McpConnectionModule>();
-                var mcpEntry = connModule?.FindPrompt(skillId);
-                if (mcpEntry is null)
+                if (!existing.CacheInvalidated)
                     return false;
 
-                var mcpClient = mcpEntry.McpClientRef as ModelContextProtocol.Client.McpClient;
-                if (mcpClient is null)
+                var refreshed = await ResolveSkillContentAsync(agent, skillId, ct).ConfigureAwait(false);
+                if (refreshed is null)
                     return false;
-
-                var result = await mcpClient.GetPromptAsync(mcpEntry.PromptName, null, cancellationToken: ct)
-                    .ConfigureAwait(false);
-                content = ExtractPromptText(result);
-                name = mcpEntry.Name;
-            }
-            else
-            {
-                return false;
+                existing.CachedContent = refreshed.Value.Content;
+                existing.SkillName = refreshed.Value.Name;
+                existing.CacheInvalidated = false;
+                return true;
             }
 
-            if (content is null)
+            // 未打开：拉取源 → 建立注入缓存 → 创建模块
+            var resolved = await ResolveSkillContentAsync(agent, skillId, ct).ConfigureAwait(false);
+            if (resolved is null)
                 return false;
 
-            var module = new SkillModule(skillId, name, content);
+            var module = new SkillModule(skillId, resolved.Value.Name, resolved.Value.Content, agent.Role?.RoleId ?? "");
             module.Register(agent);
             agent.ContextManager!.RegisterContributor(module);
-            agent.ToolRegistry!.RegisterVisibilityContributor(module);
             return true;
         }
         catch (OperationCanceledException)
@@ -124,6 +100,46 @@ public static class SkillRegistry
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// 从源解析 skill 内容（注入缓存正文 / 直接返回共用）。
+    /// 来源 1：全局 SkillRegistry（文件型）——优先注册表缓存内容，缺省读文件 + 去 front matter。
+    /// 来源 2：Agent 级 McpConnectionModule（MCP 型）——GetPromptAsync 动态拉取。
+    /// 失败返回 null。internal：供 SkillTools 直接返回模式（ADR 0042）复用。
+    /// </summary>
+    internal static async Task<(string Content, string Name)?> ResolveSkillContentAsync(Agent agent, string skillId, CancellationToken ct)
+    {
+        var entry = Get(skillId);
+        if (entry is FileSkillEntry fileEntry)
+        {
+            var content = fileEntry.Content;
+            if (content is null)
+            {
+                content = await File.ReadAllTextAsync(fileEntry.FilePath, ct).ConfigureAwait(false);
+                content = SkillPathHelper.StripFrontMatter(content);
+            }
+            return (content, fileEntry.Name);
+        }
+
+        if (entry is null)
+        {
+            // Agent 级 McpConnectionModule（MCP 型）
+            var connModule = agent.GetModule<McpConnectionModule>();
+            var mcpEntry = connModule?.FindPrompt(skillId);
+            if (mcpEntry is null)
+                return null;
+
+            var mcpClient = mcpEntry.McpClientRef as ModelContextProtocol.Client.McpClient;
+            if (mcpClient is null)
+                return null;
+
+            var result = await mcpClient.GetPromptAsync(mcpEntry.PromptName, null, cancellationToken: ct)
+                .ConfigureAwait(false);
+            return (ExtractPromptText(result), mcpEntry.Name);
+        }
+
+        return null;
     }
 
     /// <summary>解析 GetPromptResult 文本（MCP 型）。</summary>
@@ -143,14 +159,5 @@ public static class SkillRegistry
             }
         }
         return string.Join("\n", parts);
-    }
-
-    /// <summary>去掉顶部 YAML front matter，返回纯正文。</summary>
-    private static string StripFrontMatter(string content)
-    {
-        var match = System.Text.RegularExpressions.Regex.Match(
-            content, @"^---\s*\n.*?\n---\s*\n?",
-            System.Text.RegularExpressions.RegexOptions.Singleline);
-        return match.Success ? content[match.Length..] : content;
     }
 }

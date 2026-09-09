@@ -6,11 +6,11 @@ namespace Orange.Ams;
 
 /// <summary>
 /// 音频上下文模块--动态创建的普通模块，每个加载的音频对应一个实例。
-/// 实现 IContextContributor（phase 1 注入占位 message）+ IExtendedModalityContributor（phase 2 返回数据条目）+ IToolVisibilityContributor（贡献 CloseAudio 可见性）。
+/// 实现 IContextContributor（phase 1 注入占位 message）+ IExtendedModalityContributor（phase 2 返回数据条目）。
 /// 仿照 ImageContextModule 的结构。
 /// </summary>
 [ContextContributor(211)]
-public sealed class AudioContextModule : ModuleBase, IContextContributor, IExtendedModalityContributor, IToolVisibilityContributor
+public sealed class AudioContextModule : ModuleBase, IContextContributor, IExtendedModalityContributor
 {
     /// <summary>音频原始数据。</summary>
     public byte[] AudioData { get; private set; }
@@ -66,9 +66,10 @@ public sealed class AudioContextModule : ModuleBase, IContextContributor, IExten
         message.Owner = this;
         var entry = new SingleMessageEntry(buildId + "#entry", message);
 
-        if (LatestToolEntryBuildId is not null && TryFindTargetInOperations(operations, LatestToolEntryBuildId))
+        if (LatestToolEntryBuildId is not null
+            && operations.FindConversationSection(LatestToolEntryBuildId) is { } section)
         {
-            operations.Add(new InsertAfterOperation("conversation", LatestToolEntryBuildId, entry));
+            operations.Add(new InsertAfterOperation(section, LatestToolEntryBuildId, entry));
         }
         else
         {
@@ -95,22 +96,6 @@ public sealed class AudioContextModule : ModuleBase, IContextContributor, IExten
     }
 
     /// <summary>贡献 CloseAudio 工具可见性。</summary>
-    public IReadOnlyCollection<string> GetVisibleTools() => new[] { "basis_CloseAudio" };
-
-    /// <summary>扫描操作容器，检查是否存在目标 BuildId 的 InjectOperation 到 conversation section。</summary>
-    private static bool TryFindTargetInOperations(ContextOperationContainer operations, string targetBuildId)
-    {
-        foreach (var op in operations.Operations)
-        {
-            if (op is InjectOperation inject
-                && inject.Section == "conversation"
-                && inject.Entry.BuildId == targetBuildId)
-            {
-                return true;
-            }
-        }
-        return false;
-    }
 
     /// <inheritdoc />
     protected override void WriteArchive(ArchiveWriter writer)

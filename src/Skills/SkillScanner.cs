@@ -27,10 +27,8 @@ public sealed class SkillScanner
         {
             // 1. 工作空间（最高优先级）
             Path.Combine(workspaceRoot, ".ams", "skills"),
-            // 2. 用户目录
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".ams", "skills"),
-            // 3. 内置（最低优先级）
-            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "bundled", "skills")
+            // 2. 内置（最低优先级，exe 目录 bundled/skills，单文件发布下随 exe 分发）
+            Path.Combine(AppContext.BaseDirectory, "bundled", "skills")
         };
     }
 

@@ -12,7 +12,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 归 ams 包（框架机制专有）。不自动贡献可见性：由需要它的 Role 白名单显式授权（默认不可见，Q18-b）。
 /// 加载权限 = 使用权限（I7）：无 LoadToolPackage/CreateTool 授权的 agent 无法加载 → 无法使用。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("package")]
 public static class PackageTools
 {
     /// <summary>结果序列化选项：不转义非 ASCII（错误/统计信息原文透传 agent 可读，Q13-c）。</summary>

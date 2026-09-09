@@ -7,13 +7,11 @@ namespace Orange.Ams;
 /// <summary>
 /// 提示词片段编辑窗口模块——反思者编辑提示词片段的窗口载体（普通模块）。
 /// 打开片段（OpenPromptFragment）时创建并注册：持 fragmentId + 当前草稿内容 + 片段元数据。
-/// IContextContributor 注入当前草稿到 document section（User 角色，文件窗口风格标注）；
-/// IToolVisibilityContributor 在窗口激活时贡献编辑工具可见性（ReplaceInPromptFragment/
-/// RewritePromptFragment/CommitPromptDraft）。
+/// IContextContributor 注入当前草稿到 document section（User 角色，文件窗口风格标注）。
 /// 生命周期：Open 创建 → 编辑（草稿持续更新）→ CommitPromptDraft 后移除（草稿已定稿）。
 /// </summary>
 [ContextContributor(210)]
-public sealed class PromptFragmentWindowModule : ModuleBase, IContextContributor, IToolVisibilityContributor
+public sealed class PromptFragmentWindowModule : ModuleBase, IContextContributor
 {
     /// <summary>片段 ID。</summary>
     public string FragmentId { get; private set; }
@@ -66,11 +64,8 @@ public sealed class PromptFragmentWindowModule : ModuleBase, IContextContributor
         var fragment = new Fragment(Guid.NewGuid().ToString(), text);
         var message = new Message(Guid.NewGuid().ToString(), AuthorRole.User, new[] { fragment });
         var entry = new SingleMessageEntry(Guid.NewGuid().ToString(), message);
-        operations.Add(new InjectOperation("document", entry));
+        operations.Add(new InjectOperation("reference", entry));
         return operations;
     }
 
-    /// <summary>窗口激活时贡献编辑工具可见性（打开片段后可用）。</summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-        => new[] { "ams_ReplaceInPromptFragment", "ams_RewritePromptFragment", "ams_CommitPromptDraft" };
 }

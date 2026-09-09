@@ -9,7 +9,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 工作流：ListWindows -> FocusWindow（启动实时截图循环）-> ExecuteActions/TakeScreenshot -> ReleaseFocus。
 /// 坐标使用 0-1000 归一化坐标，工具内部换算到屏幕像素。
 /// </summary>
-[ToolPackage("basis")]
+[ToolPackage("uitest")]
 public static class UITesterTools
 {
     /// <summary>

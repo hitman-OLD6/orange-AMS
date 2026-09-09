@@ -1,3 +1,5 @@
+using Orange.Ams.Systems;
+
 namespace Orange.Ams;
 
 /// <summary>
@@ -5,6 +7,9 @@ namespace Orange.Ams;
 /// 与 DelegationDefinition/RoleDefinition/ReportDefinition 并列。
 /// 每个内置后端类型是一个 sealed 子类（如 SubAgentBackendDefinition）。
 /// BackendDefinitionRegistry 静态类维护，框架初始化时预置 SubAgentBackend。
+/// 两类后端：
+///   - 模块类后端（InternalDelegationBackend/GrillBackend，保持模块形态，Q11）→ <see cref="CreateBackendModule"/>；
+///   - 服务类后端（SubAgent/McpEnhanced/PhasedPlanning/ProjectPlanner/TestProjectPlanner，任务级服务）→ <see cref="CreateDelegationService"/>。
 /// </summary>
 public abstract class BackendDefinition
 {
@@ -18,16 +23,20 @@ public abstract class BackendDefinition
     public abstract string Description { get; }
 
     /// <summary>
-    /// 工厂方法——创建该后端类型对应的 DelegationBackendModule 实例。
-    /// 由 DelegationBackendFactory 在创建委托时调用。
+    /// 工厂方法——创建该后端类型对应的 DelegationBackendModule 实例（模块类后端）。
+    /// 服务类后端默认抛 NotSupportedException。
     /// </summary>
-    /// <param name="agent">所属 Agent（模块注册到的容器）。</param>
-    /// <param name="delegationId">委托标识。</param>
-    /// <param name="delegationTypeId">委托类型标识。</param>
-    /// <param name="config">委托定义的后端配置（DelegationDefinition.BackendConfig）。</param>
-    /// <returns>后端模块实例（未注册状态，由工厂后续注册）。</returns>
-    public abstract DelegationBackendModule CreateBackendModule(
-        Agent agent, string delegationId, string delegationTypeId, BackendConfig? config);
+    public virtual DelegationBackendModule CreateBackendModule(
+        Agent agent, string delegationId, string delegationTypeId, BackendConfig? config)
+        => throw new NotSupportedException($"后端 '{TypeId}' 为服务类后端，不支持模块形态创建");
+
+    /// <summary>
+    /// 工厂方法——创建该后端类型对应的委托后端服务（服务类后端）。
+    /// 模块类后端返回 null。
+    /// </summary>
+    public virtual IDelegationService? CreateDelegationService(
+        Agent agent, string delegationId, string delegationTypeId, BackendConfig? config, DelegationRequest request)
+        => null;
 }
 
 /// <summary>

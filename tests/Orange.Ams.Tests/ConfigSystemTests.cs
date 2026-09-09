@@ -15,8 +15,16 @@ namespace Orange.Ams.Tests;
 /// <summary>
 /// 配置系统测试（ADR 0029）——ConfigBase、GlobalConfigManager、ConfigSystem 合并、ConfigModule 改造、TaskConfigModule。
 /// </summary>
+[Collection("ams-tests")]
 public class ConfigBaseTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public ConfigBaseTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     [Fact]
     public void 黑板字典_GetSet_基本读写()
     {
@@ -55,7 +63,7 @@ public class ConfigBaseTests
     [Fact]
     public void ConfigJsonIO_文件读写往返()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"config-test-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"config-test-{Guid.NewGuid():N}.json");
         try
         {
             var data = new JsonObject { ["key"] = "value", ["num"] = 42 };
@@ -68,14 +76,14 @@ public class ConfigBaseTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
     [Fact]
     public void ConfigJsonIO_文件不存在_返回null()
     {
-        var result = ConfigJsonIO.LoadFile(Path.Combine(Path.GetTempPath(), "nonexistent-config.json"));
+        var result = ConfigJsonIO.LoadFile(Path.Combine(_fixture.Root, "nonexistent-config.json"));
         Assert.Null(result);
     }
 
@@ -107,12 +115,20 @@ public class ConfigBaseTests
     }
 }
 
+[Collection("ams-tests")]
 public class GlobalConfigManagerTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public GlobalConfigManagerTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     [Fact]
     public void Load_解析多节配置文件()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"gcm-test-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"gcm-test-{Guid.NewGuid():N}.json");
         try
         {
             var data = new JsonObject
@@ -130,14 +146,14 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
     [Fact]
     public void GetConfig_填充ConfigBase()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"gcm-test-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"gcm-test-{Guid.NewGuid():N}.json");
         try
         {
             var data = new JsonObject
@@ -154,14 +170,14 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
     [Fact]
     public void Reload_刷新配置()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"gcm-reload-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"gcm-reload-{Guid.NewGuid():N}.json");
         try
         {
             ConfigJsonIO.SaveFile(path, new JsonObject { ["TestModule"] = new JsonObject { ["v"] = "old" } });
@@ -175,7 +191,7 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -191,7 +207,7 @@ public class GlobalConfigManagerTests
             return cfg;
         });
 
-        var path = Path.Combine(Path.GetTempPath(), $"template-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"template-{Guid.NewGuid():N}.json");
         try
         {
             GlobalConfigManager.GenerateTemplate(path);
@@ -210,7 +226,7 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -225,7 +241,7 @@ public class GlobalConfigManagerTests
             return cfg;
         });
 
-        var path = Path.Combine(Path.GetTempPath(), $"missing-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"missing-{Guid.NewGuid():N}.json");
         try
         {
             GlobalConfigManager.Load(path); // 文件不存在
@@ -236,7 +252,7 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -253,7 +269,7 @@ public class GlobalConfigManagerTests
         });
 
         var fileModule = $"TestFileOnly-{Guid.NewGuid():N}";
-        var path = Path.Combine(Path.GetTempPath(), $"merge-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"merge-{Guid.NewGuid():N}.json");
         try
         {
             ConfigJsonIO.SaveFile(path, new JsonObject
@@ -270,7 +286,7 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -285,7 +301,7 @@ public class GlobalConfigManagerTests
             return cfg;
         });
 
-        var path = Path.Combine(Path.GetTempPath(), $"reload-missing-{Guid.NewGuid():N}.json");
+        var path = Path.Combine(_fixture.Root, $"reload-missing-{Guid.NewGuid():N}.json");
         try
         {
             ConfigJsonIO.SaveFile(path, new JsonObject
@@ -302,7 +318,7 @@ public class GlobalConfigManagerTests
         }
         finally
         {
-            if (File.Exists(path)) File.Delete(path);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 }
@@ -313,13 +329,14 @@ public class OrangeAppConfigDefaultTests
     public void 默认实例_含全部字段默认值()
     {
         Assert.Equal(60.0, OrangeAppConfig.Default.DefaultToolTimeout);
-        Assert.Equal(900.0, OrangeAppConfig.Default.DefaultDelegationTimeout);
+        Assert.Equal(1800.0, OrangeAppConfig.Default.DefaultDelegationTimeout);
         Assert.False(OrangeAppConfig.Default.EnableStreaming);
         Assert.False(OrangeAppConfig.Default.EnableGrillMode);
         Assert.False(OrangeAppConfig.Default.StrictAssetMode);
-        // workspaceRoot/amsRootDirectory 初始化为 exe 所在目录（复用 AppContext.BaseDirectory）
-        Assert.Equal(AppContext.BaseDirectory, OrangeAppConfig.Default.WorkspaceRoot);
-        Assert.Equal(AppContext.BaseDirectory, OrangeAppConfig.Default.AmsRootDirectory);
+        // workspaceRoot/amsRootDirectory 默认留空（路径边界裁定 2026-08-09：不烘焙绝对路径，
+        // 运行时由 Environment 动态回退 exe 目录，保证 exe 移动后功能不变）
+        Assert.Equal("", OrangeAppConfig.Default.WorkspaceRoot);
+        Assert.Equal("", OrangeAppConfig.Default.AmsRootDirectory);
         // archiveStorePath 保持空（归档与工作区绑定，运行时复用 workspaceRoot 初始化）
         Assert.Equal("", OrangeAppConfig.Default.ArchiveStorePath);
         Assert.Equal("", OrangeAppConfig.Default.WebProxy);
@@ -459,8 +476,16 @@ public class TaskConfigModuleTests
     }
 }
 
+[Collection("ams-tests")]
 public class ConfigSystemMergeTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public ConfigSystemMergeTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     [Fact]
     public void 首次合并延迟到Agent构造末尾()
     {
@@ -537,7 +562,7 @@ public class ConfigSystemMergeTests
         Assert.Equal(TimeSpan.FromSeconds(60), child.Config!.DefaultToolTimeout);
 
         // 注册 DelegationModule（指向父 Agent）
-        var delegationModule = new DelegationModule(parent.DelegationHandler!, "TestDelegation", "test delegation", new CancellationTokenSource());
+        var delegationModule = new DelegationModule("test-del", "TestDelegation", "test delegation", new CancellationTokenSource(), parent.Id);
         delegationModule.Register(child);
 
         // Remerge 补合并——现在有父链，可以向上搜索父 Agent 的 TaskConfigModule
@@ -614,7 +639,7 @@ public class ConfigSystemMergeTests
     public void 四层优先级链_框架级60_任务级90_Role级120_agent级30_最终30()
     {
         // 1. 框架级：通过 GlobalConfigManager 加载
-        var configPath = Path.Combine(Path.GetTempPath(), $"four-layer-{Guid.NewGuid():N}.json");
+        var configPath = Path.Combine(_fixture.Root, $"four-layer-{Guid.NewGuid():N}.json");
         try
         {
             ConfigJsonIO.SaveFile(configPath, new JsonObject
@@ -660,14 +685,14 @@ public class ConfigSystemMergeTests
         }
         finally
         {
-            if (File.Exists(configPath)) File.Delete(configPath);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
     [Fact]
     public void 四层优先级链_移除agent级后_Role级120生效()
     {
-        var configPath = Path.Combine(Path.GetTempPath(), $"four-layer-no-agent-{Guid.NewGuid():N}.json");
+        var configPath = Path.Combine(_fixture.Root, $"four-layer-no-agent-{Guid.NewGuid():N}.json");
         try
         {
             ConfigJsonIO.SaveFile(configPath, new JsonObject
@@ -695,7 +720,7 @@ public class ConfigSystemMergeTests
         }
         finally
         {
-            if (File.Exists(configPath)) File.Delete(configPath);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 }

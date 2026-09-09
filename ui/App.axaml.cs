@@ -1,6 +1,9 @@
+using System.Runtime.InteropServices;
+
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using Orange.Ams.AiService;
 using Orange.Ams.App;
 using Orange.Ams.Config;
@@ -11,6 +14,23 @@ namespace Orange.Ams.UI;
 
 public class App : Application
 {
+    /// <summary>剪贴板持久化（关闭路径）：将本进程放在剪贴板上的 OLE 数据对象渲染到系统剪贴板，
+    /// 使源进程退出后内容仍可粘贴。同步调用，无异步等待死锁风险（FlushAsync 内部 Task.Delay 依赖 UI 上下文续延）。</summary>
+    [DllImport("ole32.dll")]
+    private static extern int OleFlushClipboard();
+
+    /// <summary>关闭前 flush 剪贴板（剪贴板持久化）。失败静默：无本进程剪贴板数据/剪贴板被占用时不阻塞退出。</summary>
+    private static void FlushClipboardIfAvailable()
+    {
+        try
+        {
+            OleFlushClipboard();
+        }
+        catch
+        {
+            // flush 失败静默（不阻塞退出）
+        }
+    }
     public override void Initialize()
     {
         AvaloniaXamlLoader.Load(this);
@@ -18,6 +38,9 @@ public class App : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
+        // 未处理异常报告：UI 线程钩子（依赖 Avalonia Dispatcher，须在框架初始化完成后注册）。
+        Dispatcher.UIThread.UnhandledException += UnhandledExceptionReporter.OnDispatcherUnhandledException;
+
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             try
@@ -37,7 +60,12 @@ public class App : Application
                     viewModel.HomeStatusMessage = "资产版本冲突，需重启后重新加载。请重启应用。";
 
                 desktop.MainWindow = mainWindow;
-                desktop.ShutdownRequested += (_, _) => viewModel.Shutdown();
+                desktop.ShutdownRequested += (_, _) =>
+                {
+                    // 剪贴板持久化：关闭前 flush 本进程剪贴板数据（覆盖内置 Ctrl+C 等非自控复制路径）
+                    FlushClipboardIfAvailable();
+                    viewModel.Shutdown();
+                };
             }
             catch (AiServicesNotConfiguredException)
             {

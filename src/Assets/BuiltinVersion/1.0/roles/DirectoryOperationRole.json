@@ -5,14 +5,17 @@
   "promptFragmentId": "DirectoryOperationRole",
   "allowedDelegationTypes": [],
   "allowedToolNames": [
-    "ams_SubmitReport",
-    "basis_ListDirectory",
-    "basis_CreateDirectory",
-    "basis_WriteFile",
-    "basis_SearchFiles",
-    "basis_SearchContent",
-    "basis_GetWorkspaceInfo",
-    "basis_GetCurrentTime"
+    "delegation_SubmitReport",
+    "file-op_ListDirectory",
+    "file-op_CreateDirectory",
+    "file-op_WriteFile",
+    "file-find_SearchFiles",
+    "file-find_SearchContent",
+    "workspace_GetWorkspaceInfo",
+    "workspace_GetCurrentTime"
+  ],
+  "allowedPackages": [
+    "file-history"
   ],
   "allowedTags": [],
   "mainAgentWorkspaceDocs": [],
@@ -22,11 +25,8 @@
   "advanceTargetRoleId": null,
   "roleConfigs": null,
   "requiredModalities": [],
-  "scoringWeights": {
-    "quality": 15,
-    "price": 20,
-    "cacheHitRate": 2
-  },
+  "keyword": "Cheapest",
+  "cachePreferring": false,
   "phaseConfig": null,
   "isEntryRole": false
 }

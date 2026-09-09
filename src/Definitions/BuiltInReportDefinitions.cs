@@ -381,3 +381,32 @@ public static class WebSummaryReportDefinition
         FormType = typeof(WebSummaryResultForm),
     };
 }
+
+// ── 代码功能管理者汇报（责任模型重构 2026-08-21）────────────────
+
+public class CodeFacetManagerReportForm
+{
+    [Description("完成状态：success（成功）/ partial（部分完成）/ failure（失败）")]
+    public string Status { get; set; } = "";
+    [Description("功能面任务成果摘要")]
+    public string Summary { get; set; } = "";
+    [Description("涉及文件列表：本次功能面任务修改/新增/分析的文件")]
+    public string? Files { get; set; }
+    [Description("遗留问题：未完成项、后续建议")]
+    public string? RemainingIssues { get; set; }
+}
+
+/// <summary>
+/// 代码功能管理者汇报--CodeFacetManager 委托的专属成功汇报。
+/// 交付型：必须包含 status（完成状态）与 summary（成果摘要）。
+/// </summary>
+public static class CodeFacetManagerReportDefinition
+{
+    public static ReportDefinition Definition { get; } = new ReportDefinition
+    {
+        TypeId = "CodeFacetManagerReport",
+        Name = "代码功能管理者结果",
+        Description = "代码功能管理者委托的专属成功汇报，必须包含完成状态和功能面任务成果摘要。",
+        FormType = typeof(CodeFacetManagerReportForm),
+    };
+}

@@ -5,56 +5,37 @@ using Orange.Ams.Tools;
 namespace Orange.Ams.Tools;
 
 /// <summary>工具注册表机制--可见性聚合 + 工具查询出口。</summary>
-public sealed class ToolRegistrySystem(ToolRegistryModule registry, Agent owner) : SystemBase(registry, owner), IToolCatalogProvider
+public sealed class ToolRegistrySystem(ToolRegistryModule registry, Agent owner) : SystemBase(registry, owner)
 {
     /// <summary>
     /// 获取当前可见的工具集合（原始工具，不注入协议参数）。
     /// 白名单并集 - 黑名单并集：基线默认全不可见，可见集 = 所有贡献者白名单的并集，减去所有贡献者黑名单的并集。
     /// 空集贡献 = 不贡献（弃权），非空集 = 叠加。无贡献者 -> 空集（无可见工具）。
-    /// RoleModule 贡献 AllowedToolNames 作基线白名单，FileWindowModule/DelegationBackendModule
-    /// 在此基线上叠加贡献各自门控工具（Adjust+Close/LoadAgentArchive）。
+    /// RoleModule 贡献三白名单（AllowedToolNames ∪ AllowedPackages ∪ AllowedTags）作基线白名单；
+    /// McpConnectionModule/DynamicToolModule 叠加 MCP/动态包工具；ReportExtractionModule 黑名单没收。
     /// 简化模型：不再注入 layer 协议参数--同一次回复的所有 tool_call 共享同一个 auto layer。
+    /// ADR 0041：工具表缓存——首次构建后缓存，仅低频失效事件（工具注册/注销、provider 变更、
+    /// 可见性贡献者注册/注销、Role 切换、工具没收激活/解除）经 <see cref="InvalidateVisibleToolsCache"/> 重建。
     /// </summary>
     public IReadOnlyList<ToolFunction> GetVisibleTools()
     {
-        return GetRawVisibleTools();
+        // ADR 0042（I1-a）：惰性冻结文件窗口启用开关——首次可见性计算时从最终合并配置拉取，
+        // 此后 agent 生命周期内不变（配置 reload / role 切换不改变工具表）。
+        registry.EnsureFileWindowEnabled();
+
+        if (_visibleToolsCache is null)
+            _visibleToolsCache = GetRawVisibleTools();
+        return _visibleToolsCache;
     }
 
     /// <summary>
-    /// 构建工具目录文本（ADR 0039 工具 Schema 后置模式）。
-    /// 内容：使用说明 + 可见工具的完整 function schema JSON + 末尾提示。
-    /// 无可见工具时返回空字符串。不包含包装工具 call_tool 自身的 schema。
+    /// ADR 0041：工具表缓存失效。由 ToolRegistryModule 在工具注册/注销、provider 注册/注销、
+    /// 可见性贡献者注册/注销时自动调用；Role 切换（RoleSwitchSystem）与工具没收（ReportExtractionModule）显式调用。
     /// </summary>
-    public string BuildCatalog()
-    {
-        var visibleTools = GetVisibleTools();
-        if (visibleTools.Count == 0)
-            return string.Empty;
+    public void InvalidateVisibleToolsCache() => _visibleToolsCache = null;
 
-        var sb = new System.Text.StringBuilder();
-
-        // 使用说明
-        sb.AppendLine("你可以通过 call_tool 工具调用以下工具。调用时，toolid 指定工具名称，arguments 直接输入工具参数的顶层 JSON 对象（与常规 tool 调用一致，不要输入 JSON 字符串）。");
-        sb.AppendLine();
-        sb.AppendLine("可用工具：");
-        sb.AppendLine();
-
-        // 遍历可见工具，提取内层 function 对象 JSON
-        foreach (var tool in visibleTools)
-        {
-            // FunctionSchema 格式为 {"type":"function","function":{...}}，提取内层 function 对象
-            if (tool.FunctionSchema.TryGetProperty("function", out var functionObj))
-            {
-                sb.AppendLine(JsonSerializer.Serialize(functionObj, new JsonSerializerOptions { WriteIndented = true }));
-                sb.AppendLine();
-            }
-        }
-
-        // 末尾提示
-        sb.AppendLine("以上为可用工具参考，无需回复此消息。");
-
-        return sb.ToString();
-    }
+    /// <summary>工具表缓存（ADR 0041）。null = 未构建。</summary>
+    private IReadOnlyList<ToolFunction>? _visibleToolsCache;
 
 #if false
     // ═══════════════════════════════════════════
@@ -124,6 +105,14 @@ public sealed class ToolRegistrySystem(ToolRegistryModule registry, Agent owner)
         }
         visibleNames.ExceptWith(excludedNames);
 
-        return allTools.Where(t => visibleNames.Contains(t.Name)).ToList().AsReadOnly();
+        // ADR 0042：按冻结的 FileWindowEnabled 包级排除被禁用的阅读包——true 排除 file-read（直接阅读）、
+        // false 排除 file-window（窗口化）。拆包后两包各只含单一阅读机制，包级排除粒度与语义完全对应。
+        var disabledReadPackage = registry.FileWindowEnabled
+            ? ToolRegistryModule.DirectReadPackage
+            : ToolRegistryModule.WindowReadPackage;
+
+        return allTools
+            .Where(t => visibleNames.Contains(t.Name) && t.Package != disabledReadPackage)
+            .ToList().AsReadOnly();
     }
 }

@@ -1,18 +1,20 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 using Orange.Ams.Definitions;
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Serialization;
+using Orange.Ams.Systems;
 using Orange.Ams.Tools;
 
 namespace Orange.Ams.Tools.BuiltIn;
 
 /// <summary>
-/// 委托工具集——内置静态工具类，5 个 [ToolFunction] 方法。
-/// 经 ToolReflectionScanner.ScanType(typeof(DelegationTools)) 注册。
+/// 委托工具集——内置静态工具类，[ToolFunction] 方法经 ToolReflectionScanner.ScanType 注册。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("delegation")]
 public static class DelegationTools
 {
     // ═══════════════════════════════════════════
@@ -36,6 +38,80 @@ public static class DelegationTools
         return new { delegations };
     }
 
+    /// <summary>
+    /// 列出工作区所有主 agent（活跃 + 归档）。供发起方选择主通道委托目标（三态寻址）。
+    /// 活跃 = AgentRegistry 中 IsMainAgent 且未销毁；归档 = index.json MainAgents。
+    /// 标题字段 S6 补充（SetAtTitle 工具 + MainAgentEntry.Title）。
+    /// </summary>
+    [ToolFunction("列出工作区所有主 agent（活跃 + 归档，含角色/状态）。供选择主通道委托投递目标（targetAgentId 三态寻址：活跃实例直投 / 归档实例自动激活）。")]
+    public static object ListMainAgents(ToolCallContext context = null!)
+    {
+        var result = new List<object>();
+        var activeIds = new HashSet<Guid>();
+
+        foreach (var a in AgentRegistry.GetAll())
+        {
+            if (!a.IsMainAgent || a.IsDestroyed)
+                continue;
+            activeIds.Add(a.Id);
+            result.Add(new
+            {
+                agentId = a.Id.ToString(),
+                title = a.GetModule<AtTitleModule>()?.Title ?? "",
+                role = a.Role?.RoleId ?? "",
+                state = a.AgentFlow?.IsFlowIdle == true ? "Idle" : "Active",
+                archived = false,
+            });
+        }
+
+        if (context.Agent.Archive?.Store is { } store)
+        {
+            var index = store.LoadIndex();
+            if (index is not null)
+            {
+                foreach (var e in index.MainAgents)
+                {
+                    if (activeIds.Contains(e.AgentId))
+                        continue;
+                    result.Add(new
+                    {
+                        agentId = e.AgentId.ToString(),
+                        title = e.Title,
+                        role = e.AgentType,
+                        state = "Archived",
+                        archived = true,
+                    });
+                }
+            }
+        }
+
+        return new { mainAgents = result.ToArray() };
+    }
+
+    /// <summary>
+    /// 给本 AT（主 agent 任务）设置简短标题，供任务列表与委托寻址展示。可重复调用覆盖（重命名）。
+    /// 仅主 agent 可用（可见性经 Role 运行时扩展白名单注入，见 S1）。
+    /// </summary>
+    [ToolFunction("给本 AT（主 agent 任务）设置简短标题，供任务列表与委托寻址展示。可重复调用覆盖（重命名）。")]
+    public static ToolResult SetAtTitle(
+        [ToolParameter("标题（简短描述本任务）")] string title,
+        ToolCallContext context = null!)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+            return ToolResult.Error(context.ToolCallId, "缺少参数: title");
+
+        if (!context.Agent.IsMainAgent)
+            return ToolResult.Error(context.ToolCallId, "仅主 agent 可设置 AT 标题");
+
+        var module = context.Agent.GetModule<AtTitleModule>();
+        if (module is null)
+            return ToolResult.Error(context.ToolCallId, "主 agent 无 AtTitleModule");
+
+        module.Title = title.Trim();
+        AgentRegistry.RequestTreeRefresh(); // 树根节点 / AT 栏立即反映新标题
+        return ToolResult.Success(context.ToolCallId, """{"ok":true}""");
+    }
+
     /// <summary>读取指定委托类型的委托 Schema。</summary>
     [ToolFunction("读取指定委托类型的委托 Schema。")]
     public static object GetDelegationSchema(
@@ -45,7 +121,6 @@ public static class DelegationTools
         var allowedTypes = context.Agent.Role!.AllowedDelegationTypes;
         var definition = DelegationTypeRegistry.Get(delegationType);
 
-        // 验收者（GrillReviewerModule 持有者）AllowedDelegationTypes 为空，跳过访问检查
         var isReviewer = context.Agent.GetModule<GrillReviewerModule>() is not null;
         if (definition is null || (!isReviewer && !IsDelegationAccessible(delegationType, allowedTypes)))
             return ToolResult.Error(context.ToolCallId, "委托类型不可访问或不存在，请检查委托类型 ID 是否正确");
@@ -96,15 +171,20 @@ public static class DelegationTools
     //  创建/更新模块型工具
     // ═══════════════════════════════════════════
 
-    /// <summary>发起委托，经委托后端工厂创建后端+句柄，阻塞等待子 Agent 汇报。</summary>
-    [ToolFunction("发起委托，创建子 Agent 执行任务。阻塞等待子 Agent 汇报。", UseDelegationTimeout = true, RestoreStrategy = RestoreStrategy.Delegation)]
-    public static async Task<ToolResult> SubmitDelegation(
+    /// <summary>
+    /// 发起委托。无目标参数 = 创建子 Agent 执行（子通道）；指定 targetAgentId/targetRoleId = 投递给目标主 agent（主通道，主 agent 间委托）。
+    /// 均同步返回"委托已发起"，汇报异步注入上下文。
+    /// </summary>
+    [ToolFunction("发起委托。无目标参数时创建子 Agent 执行任务；指定 targetAgentId（目标主 agent 的 AgentId，活跃或归档，归档自动激活）或 targetRoleId（新建目标 AT 的入口角色）时，投递给目标主 agent（主 agent 间委托）。同步返回已发起，汇报异步注入。", UseDelegationTimeout = true, RestoreStrategy = RestoreStrategy.Delegation)]
+    public static ToolResult SubmitDelegation(
         [ToolParameter("委托类型 TypeId")] string delegationType,
         [ToolParameter("按委托 Schema 填写的委托 JSON")] string delegationJson,
+        [ToolParameter("委托作用（实例级用途描述，自由字符串，可空）。仅记录进句柄元数据，对子 agent 不可见。")] string? purpose = null,
         [ToolParameter("是否启用 grill 对齐流程。仅对文件级或类/功能流程级复杂度的任务启用（涉及多文件协作、架构决策、公共 API 设计等），方法级/单文件局部修改不启用。默认 false")] bool useGrill = false,
         [ToolParameter("要预装到子 Agent 的 Skill ID 列表（可选）。子 Agent 生成后自动注入这些 Skill 窗口，无需自行 ReadSkill。")] string[]? skillsToUse = null,
-        ToolCallContext context = null!,
-        CancellationToken ct = default)
+        [ToolParameter("目标主 agent 的 AgentId（主通道，可选）。指定后投递给该主 agent：活跃实例直接投递，归档实例自动激活后投递。与 targetRoleId 二选一。")] string? targetAgentId = null,
+        [ToolParameter("新建目标 AT 的入口角色（主通道，可选）。指定后新建一个以该入口角色为主 agent 的 AT 并投递。与 targetAgentId 二选一。")] string? targetRoleId = null,
+        ToolCallContext context = null!)
     {
         try
         {
@@ -114,27 +194,35 @@ public static class DelegationTools
             if (definition is null || !IsDelegationAccessible(delegationType, allowedTypes))
                 return ToolResult.Error(context.ToolCallId, "委托类型不可访问或不存在");
 
-            // JSON 合法性校验
             if (!TryParseJson(delegationJson))
                 return ToolResult.Error(context.ToolCallId, "委托 JSON 格式非法");
 
-            // 新路径：经 DelegationHandlerModule.CreateBackend 创建后端+获取句柄
-            var (handle, _) = context.Agent.DelegationHandler!.CreateBackend(definition, delegationJson, context.LayerId, useGrill, context.ToolCallId, skillsToUse);
+            // 主通道目标参数解析（三态寻址：活跃/归档实例 ID / 新建入口角色）
+            Guid? targetId = null;
+            if (!string.IsNullOrEmpty(targetAgentId))
+            {
+                if (!Guid.TryParse(targetAgentId, out var parsed))
+                    return ToolResult.Error(context.ToolCallId, $"targetAgentId 格式非法: '{targetAgentId}'");
+                targetId = parsed;
+            }
+            if (targetId is not null && !string.IsNullOrEmpty(targetRoleId))
+                return ToolResult.Error(context.ToolCallId, "targetAgentId 与 targetRoleId 不能同时指定");
 
-            // 用后端配置超时创建链接 CTS（链接父级 ct，确保父级取消传播）
-            using var waitCts = CreateToolWaitCts(definition, ct, useGrill);
-            var report = await handle.ReportTask.WaitAsync(waitCts.Token).ConfigureAwait(false);
+            // 经委托门户生成句柄（句柄负责委托后端服务，含委托作用登记），fire-and-forget 启动
+            var handle = context.Agent.DelegationHandler!.SubmitDelegation(
+                definition, delegationJson, context.LayerId, purpose, useGrill, context.ToolCallId, skillsToUse,
+                targetId, string.IsNullOrEmpty(targetRoleId) ? null : targetRoleId);
 
+            // 登记活跃 agent 句柄（WaitHandlesStep 主/子分流等待；主 agent 空闲态 WhenAny 唤醒）
+            context.Agent.AgentFlow!.RegisterActiveAgentHandle(handle);
+
+            // 同步返回"委托已发起"，不再 await ReportTask、不重写汇报；汇报经 DelegationHandlerModule.Build 注入下一轮上下文
             return ToolResult.Success(context.ToolCallId,
                 JsonSerializer.Serialize(new
                 {
-                    reportType = report.ReportTypeId,
-                    hasReport = true,
+                    started = true,
+                    delegationId = handle.DelegationId,
                 }));
-        }
-        catch (OperationCanceledException)
-        {
-            return ToolResult.Timeout(context.ToolCallId, "委托超时");
         }
         catch (Exception ex)
         {
@@ -143,23 +231,51 @@ public static class DelegationTools
     }
 
     /// <summary>
-    /// 提交委托汇报。多 agent 场景：grill Implementation 阶段成功类汇报被委托后端拦截触发验收，
-    /// 其余直接经 ParentDelegationHandler 写后端模块后终止自身；内部委托场景切回原 role + 触发 ReportTcs。
+    /// 提交委托汇报。写自己的 DelegationModule 汇报数据 + LinkedCts.Cancel 终止自己（Q9/Q10 裁定 a）。
+    /// grill 模式下成功类汇报被拦截触发验收；内部委托场景切回原 role + 触发 ReportTcs。
     /// </summary>
-    [ToolFunction("提交委托汇报。写汇报到父 Agent 后端模块后终止自身。grill 模式下成功类汇报会自动触发验收。", TimeoutSeconds = 840)]
+    [ToolFunction("提交委托汇报。写汇报到自己的 DelegationModule。执行者（子 agent）汇报后终止自身；管理者（主 agent 身份）汇报后回空闲态继续服务。grill 模式下成功类汇报会自动触发验收。", TimeoutSeconds = 840)]
     public static async Task<ToolResult> SubmitReport(
         [ToolParameter("汇报类型标识（对应可用汇报列表中的 type）")] string reportTypeId,
         [ToolParameter("按汇报 Schema 填写的汇报 JSON")] string reportJson,
+        [ToolParameter("汇报归属的委托 ID（持多个委托时必填；单委托可省略）")] string? delegationId = null,
         ToolCallContext context = null!,
         CancellationToken ct = default)
     {
         try
         {
-            // 场景检测1（多 agent）：查 DelegationModule
+            // 场景检测1（内部委托）：查 InternalDelegationContextModule
+            // 内部委托是同 agent 内的"更内层"委托，必须优先于外层子 agent 委托检测。
+            // 否则子 agent（持 DelegationModule）发起内部委托（如上下文维护）后，SubmitReport
+            // 命中多 agent 分支，误向主 agent 提交最终汇报 + 终止自己，不切回原 role（R 修复）。
+            var contextModule = context.Agent.GetModule<InternalDelegationContextModule>();
+            if (contextModule is not null)
+            {
+                if (!TryParseJson(reportJson))
+                    return ToolResult.Error(context.ToolCallId, "汇报 JSON 格式非法");
+
+                var backendModule = contextModule.BackendModule
+                    ?? throw new InvalidOperationException("内部委托上下文模块的后端模块引用为 null");
+
+                backendModule.WriteReport(reportTypeId, reportJson);
+
+                context.Agent.Role!.RoleSwitchSystem!.SwitchRole(backendModule.OriginRoleId);
+
+                backendModule.ReportTcs.SetResult(new Report(reportTypeId, reportJson));
+
+                if (context.Agent.GetModule<CompressionModule>() is not null)
+                {
+                    context.Agent.GetModule<RecordPostProcessModule>()?.UnregisterRoleHandler("ContextManagerRole");
+                }
+
+                var resultJson = JsonSerializer.Serialize(new { submitted = true, reportType = reportTypeId });
+                return ToolResult.Success(context.ToolCallId, resultJson);
+            }
+
+            // 场景检测2（多 agent）：查 DelegationModule
             var delegationModule = context.Agent.GetModule<DelegationModule>();
             if (delegationModule is not null)
             {
-                // JSON 合法性校验
                 if (!TryParseJson(reportJson))
                     return ToolResult.Error(context.ToolCallId, "汇报 JSON 格式非法");
 
@@ -171,53 +287,57 @@ public static class DelegationTools
                     return await InterceptReportAsync(context, grillDelegation, reportTypeId, reportJson, ct).ConfigureAwait(false);
                 }
 
-                // 多 agent 路径：FindByChildAgentId + WriteReport + LinkedCts.Cancel
-                var parentHandler = delegationModule.ParentDelegationHandler;
-                DelegationBackendModule? backendModule = null;
-                if (parentHandler is not null)
-                    backendModule = parentHandler.FindByChildAgentId(context.Agent.Id);
-
-                if (backendModule is null)
-                    return ToolResult.Error(context.ToolCallId, "未找到对应委托后端模块");
-
-                backendModule.WriteReport(reportTypeId, reportJson);
-                delegationModule.LinkedCts.Cancel();
-
-                var resultJson = JsonSerializer.Serialize(new { submitted = true, reportType = reportTypeId });
-                return ToolResult.Success(context.ToolCallId, resultJson);
-            }
-
-            // 场景检测2（内部委托）：查 InternalDelegationContextModule
-            var contextModule = context.Agent.GetModule<InternalDelegationContextModule>();
-            if (contextModule is not null)
-            {
-                // JSON 合法性校验
-                if (!TryParseJson(reportJson))
-                    return ToolResult.Error(context.ToolCallId, "汇报 JSON 格式非法");
-
-                var backendModule = contextModule.BackendModule
-                    ?? throw new InvalidOperationException("内部委托上下文模块的后端模块引用为 null");
-
-                // 写汇报
-                backendModule.WriteReport(reportTypeId, reportJson);
-
-                // 投递 RoleSwitchSignal 切回原 role
-                context.Agent.AgentFlow?.PostSignal(new RoleSwitchSignal(backendModule.OriginRoleId));
-
-                // 触发 ReportTcs（唤醒 ExecuteAsync）
-                backendModule.ReportTcs.SetResult(new Report(reportTypeId, reportJson));
-
-                // 压缩委托结束：注销 CompressionRole role handler，恢复默认可见性
-                if (context.Agent.GetModule<CompressionModule>() is not null)
+                // 主 agent 间委托 grill 异步验收（S5，2026-08-24）：主 agent + MainAgentGrillModule + 该委托是 grill 委托（槽 UseGrill）
+                var mainGrill = context.Agent.GetModule<MainAgentGrillModule>();
+                if (mainGrill is not null)
                 {
-                    context.Agent.GetModule<RecordPostProcessModule>()?.UnregisterRoleHandler("CompressionRole");
+                    // 多委托场景 delegationId 必填（与 WriteReport 的 ResolveSlot 语义一致，避免静默回落槽 0）
+                    if (delegationId is null && delegationModule.SlotCount > 1)
+                        return ToolResult.Error(context.ToolCallId, "多委托场景必须指定归属委托 delegationId");
+                    var mainSlot = delegationModule.FindSlot(delegationId ?? delegationModule.DelegationId);
+                    if (mainSlot is not null && mainSlot.UseGrill
+                        && reportTypeId is not ("Failure" or "CapabilityGap" or "Impossible"))
+                    {
+                        var slotDelegationId = delegationId ?? mainSlot.DelegationId;
+                        // 未对齐槽：拒绝成功汇报，要求先完成对齐（防止绕过 grill 对齐阶段直接进验收）
+                        if (mainSlot.RequirementDocPath is null)
+                            return ToolResult.Error(context.ToolCallId,
+                                "此委托尚未完成 grill 对齐（需求文档未产出）。请先用 AskQuestion 向临时父提问、CompleteAlignment 完成对齐后再提交汇报。");
+                        // 验收中：拒绝重复提交（防止重复克隆验收对 + 轮次被无谓消耗）
+                        if (mainGrill.IsReviewing(slotDelegationId))
+                            return ToolResult.Error(context.ToolCallId, "此委托正在验收中，请等待验收结果。");
+                        // 其他委托在验收中：串行化验收（模块级 Pending/验收对为单例，多槽并发提交会互相覆盖，review 第二轮严重 #1 修复）
+                        if (mainGrill.IsReviewingAny())
+                            return ToolResult.Error(context.ToolCallId, "已有其他委托正在验收中，请等待该验收完成后再提交本委托的汇报。");
+                        mainGrill.InterceptReportAsync(mainSlot.ParentAgentId, slotDelegationId, reportTypeId, reportJson);
+                        return ToolResult.Success(context.ToolCallId,
+                            """{"review":"pending","submitted":true}""");
+                    }
+                }
+
+                // 多 agent 路径：写自己的 DelegationModule（多委托时指定 delegationId 归属槽）
+                // D8 分流：执行者（IsMainAgent=false）写汇报后 LinkedCts.Cancel 终止自己；
+                // 主 agent（IsMainAgent=true）写汇报后不 Cancel——回 WaitInput 空闲态继续服务其余委托（R7，推广管理者行为）。
+                delegationModule.WriteReport(reportTypeId, reportJson, delegationId);
+                if (!context.Agent.IsMainAgent)
+                {
+                    delegationModule.LinkedCts.Cancel();
+                }
+                else
+                {
+                    // 主 agent 间委托汇报路由（I8，2026-08-24）：写槽后经路由器写发起方元数据 + 唤醒发起方（非 grill 槽直接路由；grill 槽走拦截分支）
+                    var slot = delegationModule.FindSlot(delegationId ?? delegationModule.DelegationId);
+                    if (slot is not null && slot.ParentAgentId != Guid.Empty)
+                    {
+                        MainAgentReportRouter.Deliver(
+                            slot.ParentAgentId, slot.DelegationId, reportTypeId, reportJson, context.Agent.Role?.RoleId);
+                    }
                 }
 
                 var resultJson = JsonSerializer.Serialize(new { submitted = true, reportType = reportTypeId });
                 return ToolResult.Success(context.ToolCallId, resultJson);
             }
 
-            // 两者皆无
             return ToolResult.Error(context.ToolCallId, "当前 Agent 无活跃委托，无需提交汇报");
         }
         catch (Exception ex)
@@ -228,8 +348,6 @@ public static class DelegationTools
 
     /// <summary>
     /// grill 模式汇报拦截：经委托后端（GrillBackendSystem）拦截汇报并触发验收，阻塞等待验收结果。
-    /// 验收通过 → 验收者已原样确认汇报并提交，子 agent 被 Cancel 终止；
-    /// 验收驳回 → 反馈作为 ToolResult 内容返回（经 ToolExecutionSystem 写入对话历史），子 agent 修改后重新提交。
     /// </summary>
     private static async Task<ToolResult> InterceptReportAsync(
         ToolCallContext context, GrillDelegationModule grillDelegation,
@@ -237,7 +355,6 @@ public static class DelegationTools
     {
         var agent = context.Agent;
 
-        // 获取或创建 GrillBackendModule（grill 委托后端）
         var grillBackend = agent.GetModules<GrillBackendModule>().FirstOrDefault();
         GrillBackendSystem? backendSystem;
         if (grillBackend is null)
@@ -262,11 +379,9 @@ public static class DelegationTools
         switch (result.Outcome)
         {
             case InterceptionOutcome.Accepted:
-                // 验收者已原样确认汇报并提交 + Cancel LinkedCts，子 agent 即将终止
                 return ToolResult.Success(context.ToolCallId,
                     """{"review":"accepted","submitted":true}""");
             case InterceptionOutcome.Rejected:
-                // 反馈作为 ToolResult 内容返回（经 ToolExecutionSystem 写入对话历史）
                 return ToolResult.Success(context.ToolCallId,
                     $$"""{"review":"rejected","submitted":false,"feedback":{{JsonSerializer.Serialize(result.Feedback ?? "")}}}""");
             case InterceptionOutcome.RoundLimitReached:
@@ -282,72 +397,71 @@ public static class DelegationTools
     }
 
     /// <summary>
-    /// 唤醒已归档的子 Agent——经 FindByChildArchiveId 找后端模块 + 后端 ReactivateAsync + 阻塞等待。
+    /// 唤醒已归档的子 Agent——经归档管理器定位句柄元数据 + 重建服务 + 服务 ReactivateAsync + 异步汇报。
+    /// （读档模型退化 2026-08-21：外来克隆 sourceMainAgentId 已移除，仅保留本 AT 直属唤醒。）
+    /// （读档重审 2026-08-22：去阻塞——对齐 SubmitDelegation，同步返回已唤醒，汇报经 OnChildReport 异步注入。）
     /// </summary>
-    /// <param name="childArchiveId">子 Agent 完整存档 ID（{agentId}#{version}）。</param>
-    /// <param name="mode">唤醒模式："replace"（替换委托）/ "inject"（注入消息）。</param>
-    /// <param name="content">replace 模式为 delegationJson；inject 模式为 injectionJson。</param>
-    [ToolFunction("唤醒已归档的子 Agent。replace 模式用新委托内容重建；inject 模式保留原委托并追加修正消息。阻塞等待子 Agent 完成。", UseDelegationTimeout = true)]
-    public static async Task<ToolResult> LoadAgentArchive(
+    [ToolFunction("唤醒已归档的子 Agent。replace 模式用新委托内容重建；inject 模式保留原委托并追加修正消息。同步返回已唤醒，汇报异步注入上下文。", UseDelegationTimeout = true)]
+    public static ToolResult LoadAgentArchive(
         [ToolParameter("子 Agent 完整存档 ID")] string childArchiveId,
         [ToolParameter("唤醒模式：replace 或 inject")] string mode,
         [ToolParameter("replace 模式为委托 JSON；inject 模式为注入 JSON")] string content,
-        ToolCallContext context = null!,
-        CancellationToken ct = default)
+        ToolCallContext context = null!)
     {
         try
         {
             if (mode is not "replace" and not "inject")
                 return ToolResult.Error(context.ToolCallId, $"mode 必须为 'replace' 或 'inject'，实际为 '{mode}'");
 
-            // 新路径：经 DelegationHandlerModule.FindByChildArchiveId 找后端模块
-            var handler = context.Agent.DelegationHandler!;
-            var backendModule = handler.FindByChildArchiveId(childArchiveId);
+            // 经归档管理器定位句柄元数据（不再经 FindByChildArchiveId 找后端模块）
+            var archiveManager = context.Agent.AgentTask?.ArchiveManager;
+            var meta = archiveManager?.AllMetadata().FirstOrDefault(m => m.ChildArchiveId == childArchiveId);
+            if (meta is null)
+                return ToolResult.Error(context.ToolCallId, $"未找到存档 '{childArchiveId}' 对应的句柄元数据");
 
-            if (backendModule is not null)
+            var def = DelegationTypeRegistry.Get(meta.DelegationTypeId ?? "");
+            if (def is null)
+                return ToolResult.Error(context.ToolCallId, "句柄元数据中的委托类型未注册");
+
+            // 重建委托后端服务（服务不跨委托存续，唤醒时新建实例）
+            var backendDef = BackendDefinitionRegistry.Get(def.BackendDefinitionId);
+            var backendConfig = BackendConfigResolver.Resolve(def.BackendDefinitionId, def.BackendConfigJson);
+            var request = new DelegationRequest
             {
-                // 新路径：后端 ReactivateAsync
-                var backendSystem = backendModule.BackendSystem
-                    ?? throw new InvalidOperationException("后端 System 未创建");
+                DelegationJson = "",
+                ToolCallId = context.ToolCallId,
+            };
+            var service = backendDef?.CreateDelegationService(context.Agent, meta.HandleId, def.TypeId, backendConfig, request);
+            if (service is null)
+                return ToolResult.Error(context.ToolCallId, $"委托类型 '{def.TypeId}' 的后端不支持唤醒");
 
-                // 创建新句柄（汇报字段重置由 ReactivateAsync 内部在读档后负责--提前 reset 会清空 ChildArchiveId 导致读档失败）
-                var newHandle = new DelegationHandle(Guid.NewGuid().ToString("N"),
-                    onAbort: () => backendSystem.Abort(),
-                    onArchive: () => backendSystem.Archive());
-                backendModule.SetHandle(newHandle);
-                backendModule.ToolCallId = context.ToolCallId;
+            if (service is SubAgentDelegationService subService)
+                subService.ChildAgentId = meta.TargetAgentId ?? Guid.Empty;
 
-                // 启动唤醒（fire-and-forget），阻塞等待结果
-                _ = Task.Run(async () =>
+            var newHandle = context.Agent.AgentTask!.CreateAgentHandle(
+                context.Agent.MainHandle!, meta.HandleId, service);
+            service.SetHandle(newHandle);
+
+            _ = Task.Run(async () =>
+            {
+                try
                 {
-                    try
-                    {
-                        await backendSystem.ReactivateAsync(newHandle, mode, content).ConfigureAwait(false);
-                    }
-                    catch (Exception ex)
-                    {
-                        if (!newHandle.ReportTask.IsCompleted)
-                        {
-                            var errorJson = JsonSerializer.Serialize(new { error = ex.Message });
-                            backendModule.WriteReport("Failure", errorJson);
-                            newHandle.SetReport(new Report("Failure", errorJson));
-                        }
-                    }
-                });
+                    await service.ReactivateAsync(newHandle, mode, content).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    if (!newHandle.ReportTask.IsCompleted)
+                        newHandle.SetException(ex);
+                }
+            });
 
-                // 用后端配置超时创建链接 CTS（链接父级 ct）
-                var def = DelegationTypeRegistry.Get(backendModule.DelegationTypeId);
-                using var waitCts = CreateToolWaitCts(def, ct, useGrill: false);
-                var report = await newHandle.ReportTask.WaitAsync(waitCts.Token).ConfigureAwait(false);
-                return ToolResult.Success(context.ToolCallId,
-                    JsonSerializer.Serialize(new { reactivated = true, mode, reportType = report.ReportTypeId }));
-            }
+            // 读档重审 2026-08-22：登记活跃 agent 句柄（对齐 SubmitDelegation）——
+            // 主 agent 空闲态经 OnChildReport 推模式感知汇报，子 agent WaitHandlesStep 阻塞等待。
+            context.Agent.AgentFlow!.RegisterActiveAgentHandle(newHandle);
 
-            return ToolResult.Error(context.ToolCallId, $"未找到存档 '{childArchiveId}' 对应的后端模块");
-        }
-        catch (OperationCanceledException)
-        {
-            return ToolResult.Timeout(context.ToolCallId, "唤醒超时");
+            // 同步返回"已唤醒"确认，不再 await ReportTask；汇报经 DelegationHandlerModule.Build 异步注入。
+            return ToolResult.Success(context.ToolCallId,
+                JsonSerializer.Serialize(new { reactivated = true, mode, delegationId = newHandle.DelegationId }));
         }
         catch (Exception ex)
         {
@@ -355,22 +469,32 @@ public static class DelegationTools
         }
     }
 
+    /// <summary>判断指定 agent 是否启用 grill 模式（向上搜索 agent 树的 TaskConfigModule.EnableGrillMode）。</summary>
+    private static bool IsGrillModeEnabled(Agent agent)
+    {
+        var current = agent;
+        while (current is not null)
+        {
+            var tcm = current.GetModule<TaskConfigModule>();
+            if (tcm is not null && tcm.EnableGrillMode)
+                return true;
+            var dm = current.GetModule<DelegationModule>();
+            if (dm is null) break;
+            current = AgentRegistry.Get(dm.ParentAgentId);
+        }
+        return false;
+    }
+
     // ═══════════════════════════════════════════
     //  参数解析失败恢复（internal，由 ToolExecutionSystem 调用）
     // ═══════════════════════════════════════════
 
-    /// <summary>
-    /// 恢复 SubmitReport 参数解析失败--salvage reportTypeId + 构造错误汇报 + 触发委托完成。
-    /// 由 ToolExecutionSystem 在参数解析失败且函数名为 SubmitReport 时调用。
-    /// 逻辑与 SubmitReport 对称，区别在于 reportTypeId 从截断 JSON 中 salvage，reportJson 为错误信息。
-    /// </summary>
+    /// <summary>恢复 SubmitReport 参数解析失败——salvage reportTypeId + 构造错误汇报 + 触发委托完成。</summary>
     internal static ToolResult RecoverSubmitReportParseError(
         Agent agent, string toolCallId, string argumentsJson, Exception parseException)
     {
-        // 1. 尝试从截断 JSON 中 salvage reportTypeId（通常在 JSON 开头，未被截断）
         var reportTypeId = SalvageReportTypeId(argumentsJson);
 
-        // 2. 构造错误汇报 JSON
         var errorReportJson = JsonSerializer.Serialize(new
         {
             error = "SubmitReport 参数解析失败（可能因 reportJson 过长导致 AI 响应截断）",
@@ -379,26 +503,8 @@ public static class DelegationTools
             summary = $"参数解析失败，恢复提交汇报。salvaged reportTypeId: {reportTypeId}",
         });
 
-        // 3. 多 agent 路径（DelegationModule 存在）
-        var delegationModule = agent.GetModule<DelegationModule>();
-        if (delegationModule is not null)
-        {
-            var parentHandler = delegationModule.ParentDelegationHandler;
-            DelegationBackendModule? backendModule = null;
-            if (parentHandler is not null)
-                backendModule = parentHandler.FindByChildAgentId(agent.Id);
-
-            if (backendModule is null)
-                return ToolResult.Error(toolCallId, "参数解析失败且未找到对应委托后端模块");
-
-            backendModule.WriteReport(reportTypeId, errorReportJson);
-            delegationModule.LinkedCts.Cancel();
-
-            return ToolResult.Success(toolCallId,
-                JsonSerializer.Serialize(new { submitted = true, reportType = reportTypeId, recovered = true }));
-        }
-
-        // 4. 内部委托路径（InternalDelegationContextModule 存在）
+        // 内部委托路径（InternalDelegationContextModule 存在）——优先于多 agent 路径
+        // （子 agent 持 DelegationModule 发起内部委托时，必须先切回原 role 再处理外层汇报，R 修复）
         var contextModule = agent.GetModule<InternalDelegationContextModule>();
         if (contextModule is not null)
         {
@@ -407,27 +513,49 @@ public static class DelegationTools
                 return ToolResult.Error(toolCallId, "参数解析失败且内部委托后端模块引用为 null");
 
             backendModule.WriteReport(reportTypeId, errorReportJson);
-            agent.AgentFlow?.PostSignal(new RoleSwitchSignal(backendModule.OriginRoleId));
+            agent.Role!.RoleSwitchSystem!.SwitchRole(backendModule.OriginRoleId);
             backendModule.ReportTcs.TrySetResult(new Report(reportTypeId, errorReportJson));
 
-            // 压缩委托结束：注销 CompressionRole role handler
             if (agent.GetModule<CompressionModule>() is not null)
             {
-                agent.GetModule<RecordPostProcessModule>()?.UnregisterRoleHandler("CompressionRole");
+                agent.GetModule<RecordPostProcessModule>()?.UnregisterRoleHandler("ContextManagerRole");
             }
 
             return ToolResult.Success(toolCallId,
                 JsonSerializer.Serialize(new { submitted = true, reportType = reportTypeId, recovered = true }));
         }
 
-        // 5. 两者皆无--无法恢复
+        // 多 agent 路径（DelegationModule 存在）
+        var delegationModule = agent.GetModule<DelegationModule>();
+        if (delegationModule is not null)
+        {
+            if (!agent.IsMainAgent)
+            {
+                // 子 agent：写槽 + 终止（与正常 SubmitReport 一致）
+                delegationModule.WriteReport(reportTypeId, errorReportJson);
+                delegationModule.LinkedCts.Cancel();
+            }
+            else
+            {
+                // 主 agent：不终止；路由到发起方（L3 修复——恢复路径此前不路由、多槽会抛）。
+                // 参数解析失败无法 salvage delegationId，路由到第一个未完成槽。
+                var slot = delegationModule.GetSlots().FirstOrDefault(s => !s.HasReport);
+                if (slot is not null)
+                {
+                    delegationModule.WriteReport(reportTypeId, errorReportJson, slot.DelegationId);
+                    if (slot.ParentAgentId != Guid.Empty)
+                        MainAgentReportRouter.Deliver(slot.ParentAgentId, slot.DelegationId, reportTypeId, errorReportJson, agent.Role?.RoleId);
+                }
+            }
+
+            return ToolResult.Success(toolCallId,
+                JsonSerializer.Serialize(new { submitted = true, reportType = reportTypeId, recovered = true }));
+        }
+
         return ToolResult.Error(toolCallId, "参数解析失败且当前 Agent 无活跃委托，无法恢复");
     }
 
-    /// <summary>
-    /// 从截断的参数 JSON 中 salvage reportTypeId。
-    /// reportTypeId 通常在 JSON 开头（短字符串），截断发生在 reportJson 长字符串内部。
-    /// </summary>
+    /// <summary>从截断的参数 JSON 中 salvage reportTypeId。</summary>
     private static string SalvageReportTypeId(string argumentsJson)
     {
         try
@@ -444,7 +572,6 @@ public static class DelegationTools
     //  Schema 校验辅助（private static）
     // ═══════════════════════════════════════════
 
-    /// <summary>JSON 合法性校验。合法返回 true，非法返回 false。</summary>
     private static bool TryParseJson(string json)
     {
         try
@@ -458,48 +585,8 @@ public static class DelegationTools
         }
     }
 
-    /// <summary>白名单校验——委托类型是否在允许集合内。</summary>
     private static bool IsDelegationAccessible(string delegationType, IReadOnlySet<string> allowedTypes)
     {
         return allowedTypes.Contains(delegationType);
-    }
-
-    /// <summary>
-    /// 创建工具 await 用链接超时 CTS——优先使用委托定义后端配置超时，回落父 ct。
-    /// 确保 BackendConfig.TimeoutSeconds（如 7200s）不被 ToolCallHandle 的 DefaultDelegationTimeout 截断。
-    /// </summary>
-    /// <param name="def">委托定义（可 null）。</param>
-    /// <param name="parentCt">父级 CancellationToken。</param>
-    /// <param name="useGrill">是否启用 grill 对齐流程。true 时优先使用 GrillTimeoutSeconds，无配置则默认超时 + 600s。</param>
-    private static CancellationTokenSource CreateToolWaitCts(DelegationDefinition? def, CancellationToken parentCt, bool useGrill = false)
-    {
-        const int defaultTimeoutSeconds = 1200; // fallback = 20 分钟
-
-        var timeout = TimeSpan.FromSeconds(defaultTimeoutSeconds);
-
-        // POCO 化后 BackendConfig 经 Resolver 反序列化（def.BackendConfig 已删除）
-        var backendConfig = def is null ? null
-            : BackendConfigResolver.Resolve(def.BackendDefinitionId, def.BackendConfigJson);
-
-        if (useGrill)
-        {
-            // grill 模式：优先 GrillTimeoutSeconds → TimeoutSeconds → 默认 + 600s(10 分钟)
-            if (backendConfig?.GrillTimeoutSeconds is { } grillSec)
-                timeout = TimeSpan.FromSeconds(grillSec);
-            else if (backendConfig?.TimeoutSeconds is { } sec)
-                timeout = TimeSpan.FromSeconds(sec);
-            else
-                timeout = TimeSpan.FromSeconds(defaultTimeoutSeconds + 600); // 30 分钟
-        }
-        else
-        {
-            // 普通模式：优先 TimeoutSeconds → 默认
-            if (backendConfig?.TimeoutSeconds is { } sec)
-                timeout = TimeSpan.FromSeconds(sec);
-        }
-
-        var cts = CancellationTokenSource.CreateLinkedTokenSource(parentCt);
-        cts.CancelAfter(timeout);
-        return cts;
     }
 }

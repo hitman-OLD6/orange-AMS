@@ -1,3 +1,11 @@
+#if false
+// ═══════════════════════════════════════════
+//  封存：包装工具 call_tool（ADR 0039 工具 Schema 后置模式，已废弃）
+//  裁决（2026-08-09）：wrapper 方案效果很差（注意力提升有限、缓存率低、LLM 从文本 catalog 提取 schema 正确率下降），
+//  动态工具静态化（tool-static-table）取而代之。代码保留供追溯，不参与编译。
+//  相关：IToolCatalogProvider、ToolRegistrySystem.BuildCatalog、ContextAdapter/ReplyParseSystem 的 UseToolCatalog 分支、
+//  ConfigModule.UseToolCatalog、ADR 0039。
+// ═══════════════════════════════════════════
 using System.Text.Json;
 
 namespace Orange.Ams.Tools;
@@ -69,3 +77,4 @@ public sealed class WrapperToolFunction : ToolFunction
         return JsonSerializer.SerializeToElement(schema);
     }
 }
+#endif

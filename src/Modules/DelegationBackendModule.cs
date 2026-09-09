@@ -1,19 +1,37 @@
 using System.Text;
 
 using Orange.Ams.Context;
+using Orange.Ams.Context.Records;
 using Orange.Ams.Editing;
+using Orange.Ams.Handles;
+using Orange.Ams.Modules;
 using Orange.Ams.Serialization;
 using Orange.Ams.Tools;
 
 namespace Orange.Ams;
 
 /// <summary>
+/// 委托后端模块的汇报内容状态。
+/// None=完整汇报原文；Deleted=内容已删除（Build 只注入元信息标记）；Overwritten=内容已被覆盖为摘要（Build 注入覆盖后内容）。
+/// 由父 Agent 端 ContextManagerRole 经压缩工具修改。DeleteReportContent（→Deleted）与 OverwriteReportContent（→Overwritten）互斥。
+/// </summary>
+public enum ReportContentState
+{
+    /// <summary>完整汇报原文。</summary>
+    None,
+    /// <summary>汇报内容已删除。</summary>
+    Deleted,
+    /// <summary>汇报内容已被覆盖为摘要。</summary>
+    Overwritten
+}
+
+/// <summary>
 /// 委托后端模块基类——第五分类模块，abstract 基类。
-/// 承担执行状态+汇报数据+IContextContributor(delegation section)+IToolVisibilityContributor(唤醒门控)全职责，
+/// 承担执行状态+汇报数据+IContextContributor(delegation section)全职责，
 /// 合并原 ReportModule 职责。子类继承并实现特有字段（如 SubAgentBackendModule 持 ChildAgentId/LinkedCts）。
 /// </summary>
 [ContextContributor(130)]
-public abstract class DelegationBackendModule : BackendModuleBase, IContextContributor, IToolVisibilityContributor, IExternallyEditable
+public abstract class DelegationBackendModule : BackendModuleBase, IContextContributor, IExternallyEditable, IExternallyDeletable
 {
     /// <summary>
     /// 失败汇报类型集合（R1）——命中时 Build() 注入失败分析提示（archive_reader.py 用法）。
@@ -39,15 +57,29 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
     /// <summary>汇报 JSON（WriteReport 写入前为 null）。</summary>
     public string? ReportJson { get; protected set; }
 
+    /// <summary>
+    /// 汇报归属 RoleId（WriteReport 时快照 Owner?.Role?.RoleId，不随后续 role 切换漂移）。
+    /// 供上下文注入条目的通用 Role 可见性过滤使用（如上下文维护汇报 ownerID=ContextManagerRole，切回原 role 后隐藏）。
+    /// 不持久化（读档后为 null，回退为可见——与旧行为一致）。
+    /// </summary>
+    public string? ReportOwnerRoleId { get; private set; }
+
     /// <summary>是否已收到汇报。</summary>
     public bool HasReport { get; protected set; }
 
     /// <summary>
-    /// 汇报内容是否已被压缩删除。
-    /// true 时 Build() 只注入元信息标记（委托类型 + 汇报类型 + "已压缩"标记），不注入 ReportJson 原文。
-    /// ReportJson 数据保留不清空（归档完整可恢复）。唤醒时 ResetForReactivate 重置为 false。
+    /// 汇报内容状态（三态）。
+    /// None=完整汇报原文；Deleted=已压缩删除（Build 只注入元信息标记）；Overwritten=已覆盖为摘要（Build 注入覆盖后内容）。
+    /// ReportJson 数据在 Deleted 时保留不清空（归档完整可恢复）；Overwritten 时替换为覆盖后内容。
+    /// 唤醒时 ResetForReactivate 重置为 None。
     /// </summary>
-    public bool IsReportContentDeleted { get; private set; }
+    public ReportContentState ReportContentState { get; private set; } = ReportContentState.None;
+
+    /// <summary>
+    /// 覆盖摘要说明（OverwriteReportContent 工具传入）。
+    /// 仅 ReportContentState==Overwritten 时有值；Build 覆盖分支注入展示。唤醒时重置为 null。
+    /// </summary>
+    public string? ReportSummaryHint { get; private set; }
 
     /// <summary>子 Agent 归档 ID（完整存档 ID，归档后写入；唤醒重置时置 null）。</summary>
     public string? ChildArchiveId { get; protected set; }
@@ -66,7 +98,7 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
     public string? ToolCallId { get; internal set; }
 
     /// <summary>委托句柄（运行时对象，不存档——读档时重建）。internal set 供工厂/后端 System 设置。</summary>
-    internal DelegationHandle? Handle { get; set; }
+    internal AgentHandle? Handle { get; set; }
 
     /// <summary>
     /// 归档瞬态：子 agent 存档的相对路径。由 ArchiveSystem.Archive() 在调 BackendSystem.Archive() 前设置，调用后重置为 null。
@@ -93,6 +125,13 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
 
     /// <summary>S10：用户取消标记（运行时，不存档）。OnUserCancel() 设为 true，SubAgentBackendSystem catch 块检查此标记区分汇报类型。</summary>
     internal bool IsUserCancelled { get; private set; }
+
+    /// <summary>
+    /// 单agent中断逻辑修复 IQ2：仅置用户取消标记（不取消、不 Abort）。
+    /// StopAgent 先调此方法置标记，再 Stop 硬取消（避免 Cancel 触发主循环退出后
+    /// SubAgentBackendSystem catch 块竞态读到 false 而误判 Failure），最后 OnUserCancel 幂等置标记 + Abort 清理。
+    /// </summary>
+    internal void MarkUserCancelled() => IsUserCancelled = true;
 
     /// <summary>
     /// S10：用户手动中断虚方法。基类默认：设用户取消标记 + 调 BackendSystem.Abort()。
@@ -158,11 +197,16 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
         ReportTypeId = reportTypeId ?? throw new ArgumentNullException(nameof(reportTypeId));
         ReportJson = reportJson ?? throw new ArgumentNullException(nameof(reportJson));
         HasReport = true;
+        // 快照汇报归属 RoleId（默认当前 role；内部委托覆写 ResolveReportOwnerRoleId 返回 OriginRoleId）
+        ReportOwnerRoleId = ResolveReportOwnerRoleId();
+        // 新汇报提交后，之前的压缩状态（删除/覆盖）不再有意义，复位
+        ReportContentState = ReportContentState.None;
+        ReportSummaryHint = null;
 
         // 汇报事件：所有汇报路径单点触发（含失败汇报 / 唤醒后再次汇报）。
         // 仅子 agent 型委托（ResolveChildAgentId 非空）触发；内部委托（无子 agent）自动排除。
-        if (this is GrillCapableBackendModule gc && gc.ResolveChildAgentId() != Guid.Empty)
-            DelegationEvents.RaiseReportSubmitted(Owner?.Id ?? Guid.Empty, gc.ResolveChildAgentId());
+        if (ResolveChildAgentId() != Guid.Empty)
+            DelegationEvents.RaiseReportSubmitted(Owner?.Id ?? Guid.Empty, ResolveChildAgentId());
     }
 
     /// <summary>
@@ -171,13 +215,49 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
     /// </summary>
     internal void MarkReportContentDeleted()
     {
-        IsReportContentDeleted = true;
+        ReportContentState = ReportContentState.Deleted;
+        ReportSummaryHint = null;
+    }
+
+    /// <summary>
+    /// 覆盖汇报内容为摘要（供 OverwriteReportContent 工具调用）。
+    /// 直接替换 ReportJson（原文丢失），状态置 Overwritten，可选携带压缩说明。
+    /// </summary>
+    internal void OverwriteReportContent(string reportJson, string? summaryHint)
+    {
+        ReportJson = reportJson ?? throw new ArgumentNullException(nameof(reportJson));
+        ReportSummaryHint = summaryHint;
+        ReportContentState = ReportContentState.Overwritten;
     }
 
     /// <summary>写入子资源归档 ID（归档后由后端 System 调用）。</summary>
     internal void SetChildArchiveId(string? archiveId)
     {
         ChildArchiveId = archiveId;
+    }
+
+    /// <summary>
+    /// 解析汇报归属 RoleId（WriteReport 时快照）。默认返回当前 role。
+    /// 子类可覆写（如内部委托返回 OriginRoleId——生成委托的原 role，使汇报切回原 role 后可见）。
+    /// </summary>
+    protected virtual string? ResolveReportOwnerRoleId() => Owner?.Role?.RoleId;
+
+    /// <summary>
+    /// 注册本后端汇报条目的注入可见性 handler（tag="delegation-report"）。
+    /// 默认注册通用过滤（ContextManagerRole 的汇报仅其本人可见，其余保留）。
+    /// 子类可重载以注册自定义 handler（如阶段化委托的跨阶段可见性），
+    /// 重载时自行决定是否调用 base（覆盖 vs 追加）。
+    /// 由 Agent.RegisterBackendModule 在后端模块注册时调用（工厂创建/直接创建/读档三条路径统一触发）。
+    /// </summary>
+    protected internal virtual void RegisterInjectionVisibilityHandler(RecordPostProcessModule postProcess)
+    {
+        ArgumentNullException.ThrowIfNull(postProcess);
+        postProcess.RegisterInjectionVisibilityHandler("delegation-report", static (entry, currentRole) =>
+        {
+            if (entry.Record.OwnerRoleId == "ContextManagerRole" && currentRole != "ContextManagerRole")
+                return false; // 隐藏：上下文维护汇报切回原 role 后不可见
+            return true;      // 保留
+        });
     }
 
     /// <summary>重置汇报状态（唤醒时调用）。</summary>
@@ -189,11 +269,12 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
         ChildArchiveId = null;
         LayerId = null;
         IsUserCancelled = false; // S10：重置用户取消标记
-        IsReportContentDeleted = false; // 唤醒后新汇报覆盖，标记复位
+        ReportContentState = ReportContentState.None; // 唤醒后新汇报覆盖，状态复位
+        ReportSummaryHint = null;
     }
 
     /// <summary>设置句柄（internal，由工厂创建时调用）。</summary>
-    internal void SetHandle(DelegationHandle handle)
+    internal void SetHandle(AgentHandle handle)
     {
         Handle = handle;
     }
@@ -214,21 +295,34 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
         var buildId = Guid.NewGuid().ToString();
         var sb = new StringBuilder();
 
-        if (IsReportContentDeleted)
+        switch (ReportContentState)
         {
-            // 汇报内容已压缩：只注入元信息标记
-            sb.AppendLine("## 委托汇报（已压缩）");
-            sb.AppendLine($"委托类型: {DelegationTypeId}");
-            sb.AppendLine($"汇报类型: {ReportTypeId}");
-            sb.AppendLine("汇报内容: <已压缩，详见硬信息表>");
-        }
-        else
-        {
-            sb.AppendLine("## 委托汇报");
-            sb.AppendLine($"委托类型: {DelegationTypeId}");
-            sb.AppendLine($"汇报类型: {ReportTypeId}");
-            sb.AppendLine("汇报内容:");
-            sb.AppendLine(ReportJson);
+            case ReportContentState.Deleted:
+                // 汇报内容已压缩删除：只注入元信息标记
+                sb.AppendLine("## 委托汇报（已压缩）");
+                sb.AppendLine($"委托类型: {DelegationTypeId}");
+                sb.AppendLine($"汇报类型: {ReportTypeId}");
+                sb.AppendLine("汇报内容: <已压缩，详见硬信息表>");
+                break;
+            case ReportContentState.Overwritten:
+                // 汇报内容已覆盖为摘要：注入覆盖后内容 + 压缩说明
+                sb.AppendLine("## 委托汇报（已覆盖为摘要）");
+                sb.AppendLine($"委托类型: {DelegationTypeId}");
+                sb.AppendLine($"汇报类型: {ReportTypeId}");
+                if (!string.IsNullOrEmpty(ReportSummaryHint))
+                {
+                    sb.AppendLine($"压缩说明: {ReportSummaryHint}");
+                }
+                sb.AppendLine("汇报内容（覆盖后）:");
+                sb.AppendLine(ReportJson);
+                break;
+            default:
+                sb.AppendLine("## 委托汇报");
+                sb.AppendLine($"委托类型: {DelegationTypeId}");
+                sb.AppendLine($"汇报类型: {ReportTypeId}");
+                sb.AppendLine("汇报内容:");
+                sb.AppendLine(ReportJson);
+                break;
         }
 
         if (!string.IsNullOrEmpty(ChildArchiveId))
@@ -242,16 +336,18 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
                 AppendFailureAnalysisHint(sb);
         }
 
-        var fragment = new Fragment(buildId + "#f0", sb.ToString());
-        var message = new Message(buildId + "#report", AuthorRole.User, new[] { fragment });
-        message.Tags.Add("delegation-report");
-        message.Owner = this;
-        var entry = new SingleMessageEntry(buildId + "#report-entry", message);
+        // 上下文注入条目：包裹 UserRecord（author=user，OwnerRoleId=ReportOwnerRoleId 快照），tag="delegation-report"
+        var record = new UserRecord(
+            Guid.NewGuid().ToString("N"),
+            sb.ToString(),
+            DateTime.UtcNow,
+            ReportOwnerRoleId ?? "");
+        var entry = new ContextInjectionEntry(buildId + "#report-entry", record, "delegation-report");
 
-        // 定位注入：尝试在 conversation section 中找到对应的工具调用记录，将汇报注入到其后
-        if (TryFindConversationTarget(operations, out var targetBuildId))
+        // 定位注入：尝试在双对话 section（conversation / conversation-long）中找到对应的工具调用记录，将汇报注入到其后
+        if (TryFindConversationTarget(operations, out var section, out var targetBuildId))
         {
-            operations.Add(new InsertAfterOperation("conversation", targetBuildId, entry));
+            operations.Add(new InsertAfterOperation(section, targetBuildId, entry));
         }
         else
         {
@@ -291,18 +387,20 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
     }
 
     /// <summary>
-    /// 扫描 operations 中的 conversation section InjectOperation，
-    /// 查找包含匹配 ToolCallId 的 ParseResultEntry。
+    /// 扫描 operations 中的双对话 section（conversation / conversation-long）InjectOperation，
+    /// 查找包含匹配 ToolCallId 的 ParseResultEntry，返回其 section 名与 BuildId。
     /// </summary>
-    private bool TryFindConversationTarget(ContextOperationContainer operations, out string targetBuildId)
+    private bool TryFindConversationTarget(ContextOperationContainer operations, out string section, out string targetBuildId)
     {
+        section = "";
         targetBuildId = "";
         if (string.IsNullOrEmpty(ToolCallId))
             return false;
 
         foreach (var op in operations.Operations)
         {
-            if (op is not InjectOperation injectOp || injectOp.Section != "conversation")
+            if (op is not InjectOperation injectOp
+                || (injectOp.Section != "conversation" && injectOp.Section != "conversation-long"))
                 continue;
             if (injectOp.Entry is not ParseResultEntry parseEntry)
                 continue;
@@ -311,6 +409,7 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
             {
                 if (call.ToolCallId == ToolCallId)
                 {
+                    section = injectOp.Section;
                     targetBuildId = injectOp.Entry.BuildId;
                     return true;
                 }
@@ -324,20 +423,7 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
     //  工具可见性贡献（唤醒门控）
     // ═══════════════════════════════════════════
 
-    /// <summary>
-    /// 完成汇报归档（HasReport=true 且 ChildArchiveId 非空）时贡献 LoadAgentArchive 可见性，
-    /// 供父 Agent 唤醒已归档子 Agent。运行时中断归档（HasReport=false）不贡献。
-    /// 唤醒重置后贡献空集（弃权）。
-    /// </summary>
-    public virtual IReadOnlyCollection<string> GetVisibleTools()
-    {
-        if (IsDisplayMode)
-            return Array.Empty<string>();
 
-        return (HasReport && !string.IsNullOrEmpty(ChildArchiveId))
-            ? new[] { "ams_LoadAgentArchive" }
-            : Array.Empty<string>();
-    }
 
     // ═══════════════════════════════════════════
     //  存档/读档——基类写通用字段，子类覆写追加执行状态
@@ -355,7 +441,10 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
         writer.Write("childArchiveId", ChildArchiveId);
         writer.Write("layerId", LayerId);
         writer.Write("useGrill", UseGrill);
-        writer.Write("isReportContentDeleted", IsReportContentDeleted);
+        // 旧字段保留写（bool，Deleted/Overwritten 均写 true）——兼容旧读档路径
+        writer.Write("isReportContentDeleted", ReportContentState != ReportContentState.None);
+        writer.Write("reportContentState", ReportContentState.ToString());
+        writer.Write("reportSummaryHint", ReportSummaryHint);
         if (GrillBindingId is not null)
             writer.Write("grillBindingId", GrillBindingId);
     }
@@ -372,7 +461,15 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
         ChildArchiveId = reader.ReadNullableString("childArchiveId");
         LayerId = reader.ReadNullableString("layerId");
         UseGrill = reader.ReadBool("useGrill");
-        IsReportContentDeleted = reader.ReadBool("isReportContentDeleted");
+        // 优先读新字段 reportContentState；缺失（旧存档）时按旧 bool 字段迁移：true→Deleted，否则 None
+        var stateStr = reader.ReadNullableString("reportContentState");
+        if (Enum.TryParse<ReportContentState>(stateStr, ignoreCase: true, out var parsedState))
+            ReportContentState = parsedState;
+        else
+            ReportContentState = reader.ReadBool("isReportContentDeleted")
+                ? ReportContentState.Deleted
+                : ReportContentState.None;
+        ReportSummaryHint = reader.ReadNullableString("reportSummaryHint");
         GrillBindingId = reader.ReadNullableString("grillBindingId");
     }
 
@@ -410,6 +507,41 @@ public abstract class DelegationBackendModule : BackendModuleBase, IContextContr
     /// <inheritdoc />
     protected internal override void OnDestroy()
     {
+        // 注销本后端注册的注入可见性 handler（幂等；子类重载注册的额外 tag 由子类自行管理注销）
+        Owner?.GetModule<RecordPostProcessModule>()?.UnregisterInjectionVisibilityHandler("delegation-report");
         // 子类覆写追加清理逻辑
+    }
+
+    // ═══════════════════════════════════════════
+    //  IExternallyDeletable（外部删除）
+    // ═══════════════════════════════════════════
+
+    /// <summary>
+    /// 当前子 Agent 的 Id（默认空）。由子 agent 型委托后端（SubAgentBackendModule / PhasedPlanningBackendModule）覆写返回 ChildAgentId。
+    /// 内部委托（InternalDelegationBackendModule）与 grill 委托（GrillBackendModule）无子 agent，保持默认空。
+    /// </summary>
+    public virtual Guid ResolveChildAgentId() => Guid.Empty;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// 外部删除委托后端：子 agent 型委托先递归销毁子 agent + 清除其归档，再执行基类完整注销。
+    /// 内部委托 / grill 委托（ResolveChildAgentId 为空）直接走基类注销。
+    /// </remarks>
+    public override void DeleteSelf()
+    {
+        var childId = ResolveChildAgentId();
+        if (childId != Guid.Empty)
+        {
+            // 递归销毁子 agent（对齐 Agent.Destroy 递归销毁语义：孙 agent 一并销毁）
+            var child = AgentRegistry.Get(childId);
+            if (child is not null && !child.IsDestroyed)
+                child.Destroy();
+
+            // 同步清除子 agent 归档（含全部版本 + 递归后代子目录）
+            if (Owner?.Archive?.Store is not null)
+                Owner.Archive.Store.DeleteSubAgentArchives(Owner.Id, childId);
+        }
+
+        base.DeleteSelf();
     }
 }

@@ -141,13 +141,13 @@ public class ToolPackageManagementTests
         var metadata = new List<ToolMetadata>();
         var scanner = new ToolReflectionScanner(tools.Add, registerMetadata: metadata.Add);
 
-        scanner.ScanType(typeof(PackageTools)); // [ToolPackage("ams")]
+        scanner.ScanType(typeof(PackageTools)); // [ToolPackage("package")]（ADR 0041：ams 拆分为细粒度包）
 
         Assert.NotEmpty(tools);
-        Assert.All(tools, t => Assert.Equal("ams", t.Package));
-        Assert.All(metadata, m => Assert.Equal("ams", m.Package));
+        Assert.All(tools, t => Assert.Equal("package", t.Package));
+        Assert.All(metadata, m => Assert.Equal("package", m.Package));
         Assert.Equal(tools.Count, metadata.Count);
-        Assert.Contains(tools, t => t.Name == "ams_LoadToolPackage");
+        Assert.Contains(tools, t => t.Name == "package_LoadToolPackage");
     }
 
     [Fact]
@@ -255,8 +255,8 @@ public class ToolPackageManagementTests
     public void LoadToolPackage_包不在磁盘_返回aborted错误()
     {
         // 重写后 LoadToolPackage 从磁盘加载（事务性）：包仅内存注册但磁盘 .ams/packages/demo 不存在 → aborted
-        FrameworkTagRegistry.RegisterTags(new[] { "ams" });
-        ToolPackageRegistry.RegisterPackage("demo", new[] { "ams" }, new[] { Metadata("demo", "t1") });
+        FrameworkTagRegistry.RegisterTags(new[] { "package" });
+        ToolPackageRegistry.RegisterPackage("demo", new[] { "package" }, new[] { Metadata("demo", "t1") });
 
         var registry = new ToolRegistryModule();
         var agent = TestAgentFactory.CreateWithToolRegistry(registry);

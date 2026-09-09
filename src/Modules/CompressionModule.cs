@@ -1,4 +1,4 @@
-﻿namespace Orange.Ams.Modules;
+namespace Orange.Ams.Modules;
 
 using Orange.Ams.Context;
 using Orange.Ams.Context.Records;
@@ -9,8 +9,8 @@ using System.Text.Json.Nodes;
 
 /// <summary>
 /// 压缩模块--压缩数据容器 + 压缩投影执行 + 权限校验门面（优先度 300）。
-/// 按需注册（首次压缩时由 RequestContextCompression 创建），非压缩期间空数据存在，Build 无投影操作时弃权。
-/// 双行为 Build：CompressionRole 追加投影条目供对照；原 Role 应用投影（替换/删除）。
+/// 按需注册（首次上下文维护时由 RequestContextMaintenance 创建），非维护期间空数据存在，Build 无投影操作时弃权。
+/// 双行为 Build：ContextManagerRole 追加投影条目供对照；原 Role 应用投影（替换/删除）。
 /// </summary>
 [ContextContributor(300)]
 public sealed class CompressionModule : ModuleBase, IContextContributor
@@ -20,7 +20,7 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
 
     /// <summary>
     /// 桥接层上下文构建模式开关（Q9/Q10.1）。
-    /// 默认 true；内核不修改。桥接层可设为 false 请求原对话历史模式（CompressionRole Build 弃权）。
+    /// 默认 true；内核不修改。桥接层可设为 false 请求原对话历史模式（ContextManagerRole Build 弃权）。
     /// </summary>
     public bool IsActive { get; set; } = true;
 
@@ -67,7 +67,7 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
                 DeleteCore(existing.ProjectionId);
 
             var projectionId = existing?.ProjectionId ?? Guid.NewGuid().ToString("N");
-            var createdBy = existing?.CreatedByRoleId ?? "CompressionRole";
+            var createdBy = existing?.CreatedByRoleId ?? "ContextManagerRole";
             var createdAt = existing?.CreatedAt ?? now;
             _projections.RemoveAll(p => p.TargetRecordId == recordId);
 
@@ -272,16 +272,17 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
         List<CompressionProjectionRecord> snapshot;
         lock (_lock) snapshot = _projections.ToList();
 
+        // grill-context-section-ordering（S7）：投影覆盖双对话历史 section（conversation=最新 + conversation-long=长期）
         var injectOps = operations.Operations
             .OfType<InjectOperation>()
-            .Where(op => op.Section == "conversation")
+            .Where(op => op.Section is "conversation" or "conversation-long")
             .ToList();
 
-        if (currentRole == "CompressionRole")
+        if (currentRole == "ContextManagerRole")
         {
             // 桥接层请求原对话历史模式 -> 弃权
             if (!IsActive) return operations;
-            // 追加投影条目供 CompressionRole 对照原文与投影效果
+            // 追加投影条目供 ContextManagerRole 对照原文与投影效果
             AppendProjectionEntries(operations, injectOps, snapshot);
             return operations;
         }
@@ -293,7 +294,7 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
     }
 
     /// <summary>
-    /// CompressionRole 分支：对每个存在投影的 record，追加投影后条目（InsertAfterOperation）。
+    /// ContextManagerRole 分支：对每个存在投影的 record，追加投影后条目（InsertAfterOperation）。
     /// 同一 entry 多个投影时链式 InsertAfter，保持正序。
     /// </summary>
     private static void AppendProjectionEntries(ContextOperationContainer operations,
@@ -324,11 +325,12 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
 
                 if (projectionEntries.Count == 0) continue;
 
-                // 链式 InsertAfter：第一个用 parseEntry.BuildId，后续用前一个新条目的 BuildId
+                // 链式 InsertAfter：第一个用 parseEntry.BuildId，后续用前一个新条目的 BuildId。
+                // S7：投影条目跟随目标条目所在 section（injectOp.Section）。
                 var prevBuildId = parseEntry.BuildId;
                 foreach (var entry in projectionEntries)
                 {
-                    operations.Add(new InsertAfterOperation("conversation", prevBuildId, entry));
+                    operations.Add(new InsertAfterOperation(injectOp.Section, prevBuildId, entry));
                     prevBuildId = entry.BuildId;
                 }
             }
@@ -338,13 +340,13 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
                 if (proj is null) continue;
 
                 var entry = BuildProjectionAppendEntry(proj);
-                operations.Add(new InsertAfterOperation("conversation", uie.BuildId, entry));
+                operations.Add(new InsertAfterOperation(injectOp.Section, uie.BuildId, entry));
             }
         }
     }
 
     /// <summary>
-    /// 构建投影追加条目：含 projectionId + action + 投影内容，供 CompressionRole 对照。
+    /// 构建投影追加条目：含 projectionId + action + 投影内容，供 ContextManagerRole 对照。
     /// </summary>
     private static SingleMessageEntry BuildProjectionAppendEntry(CompressionProjectionRecord proj)
     {
@@ -383,8 +385,9 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
 
         foreach (var op in opsSnapshot)
         {
-            // UserInputEntry 处理（RecordPostProcessModule 不展开 UserInputEntry）
-            if (op is InjectOperation injUie && injUie.Section == "conversation" && injUie.Entry is UserInputEntry uie)
+            // UserInputEntry 处理（RecordPostProcessModule 不展开 UserInputEntry）。
+            // S7：投影作用于双对话历史 section，替换/删除跟随目标条目所在 section。
+            if (op is InjectOperation injUie && injUie.Section is "conversation" or "conversation-long" && injUie.Entry is UserInputEntry uie)
             {
                 var uieProj = snapshot.FirstOrDefault(p => p.TargetRecordId == uie.Record.Id);
                 if (uieProj is not null)
@@ -399,13 +402,13 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
                                     Guid.NewGuid().ToString(),
                                     uie.Record.Author,
                                     new[] { new Fragment(Guid.NewGuid().ToString(), uieProj.Content) });
-                                operations.Add(new ReplaceOperation("conversation", uie.BuildId,
+                                operations.Add(new ReplaceOperation(injUie.Section, uie.BuildId,
                                     new SingleMessageEntry(Guid.NewGuid().ToString(), uieNewMsg)));
                             }
                             break;
                         case CompressionProjectionAction.ReplaceWithEmpty:
                         case CompressionProjectionAction.CoveredByAnchor:
-                            operations.Add(new RemoveOperation("conversation", uie.BuildId));
+                            operations.Add(new RemoveOperation(injUie.Section, uie.BuildId));
                             break;
                     }
                 }
@@ -413,25 +416,29 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
             }
 
             string? entryBuildId = null;
+            string? section = null;
             SingleMessageEntry? sme = null;
 
-            if (op is ReplaceOperation rep && rep.Section == "conversation" && rep.NewEntry is SingleMessageEntry rsme)
+            if (op is ReplaceOperation rep && rep.Section is "conversation" or "conversation-long" && rep.NewEntry is SingleMessageEntry rsme)
             {
                 sme = rsme;
                 entryBuildId = rep.TargetBuildId;
+                section = rep.Section;
             }
-            else if (op is InsertAfterOperation iaf && iaf.Section == "conversation" && iaf.Entry is SingleMessageEntry isme)
+            else if (op is InsertAfterOperation iaf && iaf.Section is "conversation" or "conversation-long" && iaf.Entry is SingleMessageEntry isme)
             {
                 sme = isme;
                 entryBuildId = isme.BuildId;
+                section = iaf.Section;
             }
-            else if (op is InjectOperation inj && inj.Section == "conversation" && inj.Entry is SingleMessageEntry jsme)
+            else if (op is InjectOperation inj && inj.Section is "conversation" or "conversation-long" && inj.Entry is SingleMessageEntry jsme)
             {
                 sme = jsme;
                 entryBuildId = jsme.BuildId;
+                section = inj.Section;
             }
 
-            if (sme is null || entryBuildId is null) continue;
+            if (sme is null || entryBuildId is null || section is null) continue;
 
             var recordId = sme.Message.Id;
             var proj = snapshot.FirstOrDefault(p => p.TargetRecordId == recordId);
@@ -448,7 +455,7 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
                             Guid.NewGuid().ToString(),
                             sme.Message.Author,
                             new[] { new Fragment(Guid.NewGuid().ToString(), proj.Content) });
-                        operations.Add(new ReplaceOperation("conversation", entryBuildId,
+                        operations.Add(new ReplaceOperation(section, entryBuildId,
                             new SingleMessageEntry(newBuildId, newMsg)));
 
                         // 锚点投影含语义日志时，插入伪装 Tool 记录
@@ -457,14 +464,14 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
                         if (proj.SemanticLog is { } log && log.Count > 0)
                         {
                             var (fakeCall, fakeResult) = BuildDisguisedToolRecords(proj.ProjectionId, log);
-                            operations.Add(new InsertAfterOperation("conversation", entryBuildId, fakeCall));
-                            operations.Add(new InsertAfterOperation("conversation", fakeCall.BuildId, fakeResult));
+                            operations.Add(new InsertAfterOperation(section, entryBuildId, fakeCall));
+                            operations.Add(new InsertAfterOperation(section, fakeCall.BuildId, fakeResult));
                         }
                     }
                     break;
                 case CompressionProjectionAction.ReplaceWithEmpty:
                 case CompressionProjectionAction.CoveredByAnchor:
-                    operations.Add(new RemoveOperation("conversation", entryBuildId));
+                    operations.Add(new RemoveOperation(section, entryBuildId));
                     break;
             }
         }
@@ -503,24 +510,24 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
     // ===== 权限校验门面 =====
 
     /// <summary>
-    /// 校验当前处于活跃的上下文压缩内部委托中。
-    /// 查 InternalDelegationContextModule.BackendModule，校验 TargetRoleId=="CompressionRole" + IsActive + Owner.Role.RoleId=="CompressionRole"。
+    /// 校验当前处于活跃的上下文维护内部委托中。
+    /// 查 InternalDelegationContextModule.BackendModule，校验 TargetRoleId=="ContextManagerRole" + IsActive + Owner.Role.RoleId=="ContextManagerRole"。
     /// 返回 OriginRoleId。失败抛 InvalidOperationException。
     /// </summary>
-    public string RequireActiveCompressionContext()
+    public string RequireActiveContextMaintenanceContext()
     {
         var contextModule = Owner?.GetModules<InternalDelegationContextModule>().FirstOrDefault();
         var backendModule = contextModule?.BackendModule
-            ?? throw new InvalidOperationException("没有活跃的上下文压缩内部委托。压缩写入工具只能在 ContextCompression 内部委托中使用。");
+            ?? throw new InvalidOperationException("没有活跃的上下文维护内部委托。上下文维护写入工具只能在 ContextMaintenance 内部委托中使用。");
 
-        if (backendModule.TargetRoleId != "CompressionRole")
-            throw new InvalidOperationException($"内部委托目标 Role 不是 CompressionRole（实际：{backendModule.TargetRoleId}）。");
+        if (backendModule.TargetRoleId != "ContextManagerRole")
+            throw new InvalidOperationException($"内部委托目标 Role 不是 ContextManagerRole（实际：{backendModule.TargetRoleId}）。");
 
         if (!IsActive)
-            throw new InvalidOperationException("CompressionModule.IsActive 为 false，压缩写入不可用。");
+            throw new InvalidOperationException("CompressionModule.IsActive 为 false，上下文维护写入不可用。");
 
-        if (Owner?.Role?.RoleId != "CompressionRole")
-            throw new InvalidOperationException("只能在 CompressionRole 下使用压缩写入工具。");
+        if (Owner?.Role?.RoleId != "ContextManagerRole")
+            throw new InvalidOperationException("只能在 ContextManagerRole 下使用上下文维护写入工具。");
 
         return backendModule.OriginRoleId;
     }
@@ -585,7 +592,7 @@ public sealed class CompressionModule : ModuleBase, IContextContributor
                             obj.GetNullableString("content"),
                             obj.GetNullableString("anchorProjectionId"),
                             ReadSemanticLog(obj),
-                            obj.GetString("createdByRoleId", "CompressionRole"),
+                            obj.GetString("createdByRoleId", "ContextManagerRole"),
                             ParseDateTime(obj, "createdAt"),
                             ParseDateTime(obj, "updatedAt")));
                     }

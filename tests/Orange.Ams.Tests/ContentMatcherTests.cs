@@ -4,19 +4,18 @@ using Xunit;
 
 namespace Orange.Ams.Tests;
 
+[Collection("ams-tests")]
 public class ContentMatcherTests : IDisposable
 {
     private readonly string _tempDir;
 
-    public ContentMatcherTests()
+    public ContentMatcherTests(TestTempDirFixture fixture)
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "ams-cm-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(_tempDir);
+        _tempDir = fixture.CreateTempDir("ams-cm");
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* ignore */ }
         AgentRegistry.Clear();
     }
 

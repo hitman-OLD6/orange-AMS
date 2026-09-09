@@ -47,8 +47,36 @@ _Avoid_: 任务模块（task module，歧义）
 **ConfigSystem（配置机制）**：
 附着于 `ConfigModule` 的 System，负责合并四层配置填充 `ConfigModule` 字典。合并延迟到 Agent 构造末尾（所有模块注册后触发首次合并）--`ConfigModule` 保持第一个注册（配置入口），但 `ConfigSystem` 首次合并在所有模块注册后。reload 为显式调用（`app.ReloadConfig()` → 全局配置管理器 `Reload()` + 遍历活跃 agent `ConfigSystem.Reload()`），重新合并全部四层（内联层不变，等价于刷新框架级部分）。
 
+**配置重载（Config Reload）**：
+运行时重新加载框架级配置并刷新所有活跃 agent 配置快照的显式操作。编排路径：`app.ReloadConfig()` → [全局配置管理器](#全局配置管理器global-config-manager)`Reload()`（重读配置文件刷新分节）+ 遍历活跃 agent（`AgentRegistry.GetAll()`）调各自 [ConfigSystem](#configsystem配置机制)`Reload()`（重新合并四层，等价刷新框架级部分）。**仅主界面可发起**（对话视图置灰）——主界面无活跃 agent，热重载安全；对话运行中不触发。部分配置（如 `amsRootDirectory`/`activeVersion`/`archiveStorePath`）重载后仅刷新配置快照，不重建已初始化的运行时对象（AiServiceManager/ArchiveStore），需重启才完全生效。
+_Avoid_: 热更新（hot update，范围不清）、配置刷新（config refresh，泛指）
+
 **配置拉取模式（拉模式）**：
 `ConfigSystem` 从全局配置管理器全量拉取框架级配置，按层级合并，填充 `ConfigModule` 字典。模块按需读（`Owner.Config.Get<T>(instanceId)`），不主动声明配置。配置文件是权威源--文件里定义的配置节就是全部配置，模块不声明配置项。
 
 **配置归档/读档**：
 配置快照内联到归档--`ConfigModule` 序列化整个配置字典到存档。读档时静态工厂方法从内联数据重建配置快照传回 `ConfigModule`。全局配置管理器不参与读档（不维护快照持久化状态）。
+
+## 路径边界（2026-08-09 裁定）
+
+**工作区根目录（workspaceRoot）**：
+[项目级数据](#项目级数据project-level-data)的根。agent 的工作现场/沙箱：`{workspaceRoot}/.ams/`、`{workspaceRoot}/.ams-docs/`、四工作区文档（USER/PROJECT/COMMUNICATION/RULE.md）。配置文件缺省时回退 exe 目录（`AppContext.BaseDirectory`），**不回退进程当前目录（CWD）**（2026-08-09 裁定，原回退 CWD 被废弃）。配置模板生成时该字段**留空**，由运行时动态回退（2026-08-09 裁定）。
+_Avoid_: 工作区（泛称）、工作目录、CWD
+
+**AMS 根目录（amsRootDirectory）**：
+[应用级数据](#应用级数据app-level-data)的根。框架自身配套资源所在（ai-services/mcp-servers 的父目录）。配置文件缺省时回退 exe 目录（`AppContext.BaseDirectory`），不回退 CWD（2026-08-09 裁定）。配置模板生成时该字段**留空**，由运行时动态回退（2026-08-09 裁定）。
+_Avoid_: 程序目录（exe 目录，仅回退目标非定义）、安装目录
+
+**应用级数据（App-level Data）**：
+随 AMS 框架自身走、与具体工作区无关的数据：`{amsRootDirectory}/ai-services/`（AI 服务配置，含 apiKey）、`{amsRootDirectory}/mcp-servers/`（MCP server 工程）、密钥文件。均基于 amsRootDirectory 解析（2026-08-09 裁定）。
+_Avoid_: 系统数据、全局数据
+
+**项目级数据（Project-level Data）**：
+随工作区走、与具体用户项目绑定的数据：`{workspaceRoot}/.ams/`（archives/versions/packages/skills/context/file-ops/mcp-resources）与 `{workspaceRoot}/.ams-docs/`（grill 文档）。均基于 workspaceRoot 解析（2026-08-09 裁定）。
+_Avoid_: 用户数据、工作区数据
+
+**MCP Resource 投影（MCP Resource Projection）**：
+MCP server 的 Resources 投影到本地目录的会话数据，**项目级**（2026-08-09 裁定）：`{workspaceRoot}/.ams/mcp-resources/{serverId}/`。虽 MCP server 本身是应用级，但其连接会话数据随 agent 工作区生成，归项目级。
+
+**内置版本（Built-in Version，路径归属）**：
+框架内置兜底版本（版本号 1.0）**每个工作区独立生成**一份到 `{workspaceRoot}/.ams/versions/builtin-1.0/`（2026-08-09 裁定，工作区自包含语义，不做全局共享）。

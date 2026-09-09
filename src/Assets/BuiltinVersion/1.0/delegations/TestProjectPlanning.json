@@ -44,7 +44,7 @@
       "dailyPhaseIndex": null,
       "reviewPhaseIndex": null
     },
-    "timeoutSeconds": 18000,
+    "timeoutSeconds": 7200,
     "grillTimeoutSeconds": null
   },
   "workflowPrompt": null,

@@ -25,7 +25,7 @@ public class ToolRegistryModuleTests
     private static ToolCallHandle CreateHandle(string toolCallId = "tc-1", string functionName = "func")
     {
         var entry = new ParseResultEntry("build-1");
-        return new ToolCallHandle(toolCallId, functionName, "{}", entry, CancellationToken.None, TimeSpan.FromSeconds(60));
+        return new ToolCallHandle(toolCallId, functionName, "{}", entry, TimeSpan.FromSeconds(60));
     }
 
     [Fact]
@@ -103,6 +103,66 @@ public class ToolRegistryModuleTests
         var handles = registry.GetLayerHandles(layerId);
         Assert.Single(handles);
         Assert.Same(handle, handles[0]);
+    }
+
+    // ===== tool 句柄归档元数据（S3/IQ5）=====
+
+    [Fact]
+    public void RecordToolArchive_归档存取()
+    {
+        var registry = new ToolRegistryModule();
+
+        registry.RecordToolArchive(new ToolArchiveMetadata
+        {
+            ToolCallId = "tc-1",
+            FunctionName = "func",
+            ArgumentsJson = """{"a":1}""",
+            Timeout = TimeSpan.FromSeconds(30),
+            Layer = "layer-1",
+            OwnerEntryBuildId = "build-1",
+        });
+
+        var meta = registry.TryGetToolArchive("tc-1");
+        Assert.NotNull(meta);
+        Assert.Equal("func", meta!.FunctionName);
+        Assert.Equal("layer-1", meta.Layer);
+        Assert.Equal("build-1", meta.OwnerEntryBuildId);
+        Assert.Single(registry.GetToolArchives());
+
+        Assert.True(registry.TryGetToolArchive("tc-1") != null);
+        Assert.Null(registry.TryGetToolArchive("no-such"));
+
+        registry.ClearToolArchives();
+        Assert.Empty(registry.GetToolArchives());
+    }
+
+    [Fact]
+    public void ToolRegistryModule_存档读档_toolArchives无损()
+    {
+        var registry = new ToolRegistryModule();
+        var agent = TestHelpers.TestAgentFactory.CreateWithToolRegistry(registry); // 注册到 Agent（Serialize 需要 InstanceId）
+
+        registry.RecordToolArchive(new ToolArchiveMetadata
+        {
+            ToolCallId = "tc-1",
+            FunctionName = "func",
+            ArgumentsJson = """{"a":1}""",
+            Timeout = TimeSpan.FromSeconds(30),
+            Layer = "layer-1",
+            OwnerEntryBuildId = "build-1",
+        });
+
+        var json = registry.Serialize();
+        var restored = new ToolRegistryModule();
+        restored.Deserialize(json);
+
+        var meta = restored.TryGetToolArchive("tc-1");
+        Assert.NotNull(meta);
+        Assert.Equal("func", meta!.FunctionName);
+        Assert.Equal("""{"a":1}""", meta.ArgumentsJson);
+        Assert.Equal(TimeSpan.FromSeconds(30), meta.Timeout);
+        Assert.Equal("layer-1", meta.Layer);
+        Assert.Equal("build-1", meta.OwnerEntryBuildId);
     }
 
     [Fact]

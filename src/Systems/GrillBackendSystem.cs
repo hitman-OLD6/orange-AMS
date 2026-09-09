@@ -1,3 +1,4 @@
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Tools;
 
@@ -66,7 +67,6 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         var answerer = new GrillAnswererModule();
         answerer.ChildAgentId = childAgent.Id.ToString();
         answerer.Register(tempParent);
-        tempParent.ToolRegistry!.RegisterVisibilityContributor(answerer);
         tempParent.ContextManager!.RegisterContributor(answerer); // D1 历史消息角色标记
 
         var childDocMgr = childAgent.GetModule<DocManagerModule>();
@@ -83,6 +83,17 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         // 存引用到 Module（不归档）
         Module.TempParentAgent = tempParent;
 
+        // R5/IQ-R5-2/5：临时父句柄经 AT 申请即注册（父句柄 = 创建者（子 agent）主句柄，纳入句柄树）
+        var tempParentHandle = childAgent.AgentTask!.CreateTempAgentHandle(
+            childAgent.MainHandle!, tempParent.Id, TempAgentCloneKind.TempParent);
+        // AT 归属修复（grill/agent-at-归属 R1）：临时父继承创建者（子 agent）的 AT（共享句柄中心），
+        // 对齐 SubAgentDelegationService 子 agent 继承模式（AgentTask/MainHandle/SetTargetAgent 三件套）。
+        // 修复前 AgentTask=null 导致临时父执行工具时 ToolFunction.CreateToolHandle 的 AgentTask! NRE。
+        tempParentHandle.SetTargetAgent(tempParent);
+        tempParent.AgentTask = childAgent.AgentTask;
+        tempParent.MainHandle = tempParentHandle;
+        Module.TempParentHandle = tempParentHandle;
+
         // 配置合并（与子 agent 创建路径一致，确保 ConfigModule 属性可读）
         tempParent.Config?.ConfigSystem?.Remerge();
 
@@ -91,14 +102,53 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         var tempParentCts = new CancellationTokenSource();
         Module.TempParentCts = tempParentCts;
 
-        // 启动临时父 RunAsync（持续运行等待多轮提问，DestroyTempParent 时取消）
-        var flowSystem = tempParent.AgentFlow!.FlowSystem
-            ?? throw new InvalidOperationException("临时父 FlowSystem 未创建");
-        _ = flowSystem.RunAsync(tempParentCts.Token);
+        // Q1-a 统一流程入口：句柄 CT 链接 tempParentCts，经 AgentFlowModule.RunAsync(handle) 启动
+        //（补齐 Initialize/OnStart + _activeHandle + flow state sink，临时父异常/空闲态进入正常事件流）。
+        tempParentHandle.Initialize(tempParentCts.Token);
+        _ = tempParent.AgentFlow!.RunAsync(tempParentHandle);
+
+        // Q3：标记临时父存活（创建时写、销毁时清），读档主动重建（RestoreTempParent）依据
+        Module.SaveTempAgentMeta(new TempAgentArchiveMetadata { CloneKind = TempAgentCloneKind.TempParent });
 
         // 启动临时父空闲监控：临时父 FlowIdle 且 CurrentAnswerSignal 未完成时，
         // 连续检测达到阈值后取消信号，避免子 agent AskQuestion 因临时父 LLM 失败后卡死
         _ = MonitorTempParentIdleAsync(tempParent, tempParentCts.Token);
+
+        // 问题1 修复：临时父句柄已挂树 + SetTargetAgent 完成后触发树刷新，
+        // 使 FlowMonitorSystem.RebuildActiveTree 第二遍推导（GetActiveDelegationHandles → TempAgentHandle.TargetAgentId）
+        // 能发现临时父并作为对齐者子节点显示。AgentBuilder.Create 时的 AgentRegistered 事件早于句柄挂树，故此处补刷。
+        AgentRegistry.RequestTreeRefresh();
+    }
+
+    /// <summary>
+    /// 读档重建临时父（R5/IQ-R5-6/7/9 裁定 a）——主动重建 + 惰性兜底。
+    /// 由读档编排（AgentHandle.Restore 的 RestoreChildResourcesAsync）在创建者读档后调用：
+    /// 创建者 <see cref="GrillBackendModule"/> 有 TempParent 元数据 → 复用 <see cref="EnsureTempParent"/> 组装
+    /// 重建临时父（重建参数从创建者侧反查：DelegationModule.ParentAgentId 定位父 agent）。
+    /// 重建成功 → 清元数据（重建消费式）；无元数据（临时父已销毁）→ 跳过，子 agent 恢复后 AskQuestion 惰性重建。
+    /// 验收者不在此重建（IQ-R5-6：仅惰性兜底，子 agent 恢复后重新 SubmitReport 触发 EnsureReviewer 闭环）。
+    /// </summary>
+    /// <param name="creatorAgent">创建者 agent（子 agent，读档后的重建实例）。</param>
+    internal void RestoreTempParent(Agent creatorAgent)
+    {
+        ArgumentNullException.ThrowIfNull(creatorAgent);
+
+        // 无 TempParent 元数据 → 临时父已销毁/从未创建（Q3 创建时写、销毁时清），跳过
+        var meta = Module.TryGetTempAgentMeta();
+        if (meta is null || meta.CloneKind != TempAgentCloneKind.TempParent)
+            return;
+
+        // 已有存活实例（重复读档/重复调用）→ 直接复用（元数据保留：临时父仍存活）
+        if (Module.TempParentAgent is { } existing && !existing.IsDestroyed)
+            return;
+
+        // 找创建者的 GrillDelegationModule（EnsureTempParent 组装入参；读档恢复后子 agent 已重建该模块）
+        var grillDelegation = creatorAgent.GetModules<GrillDelegationModule>().FirstOrDefault()
+            ?? throw new InvalidOperationException("创建者无 GrillDelegationModule，无法重建临时父");
+
+        // 复用 EnsureTempParent 组装（创建者即 childAgent：其 DelegationModule.ParentAgentId 定位父 agent；
+        // 内部会重新 SaveTempAgentMeta 标记存活）
+        EnsureTempParent(creatorAgent, grillDelegation);
     }
 
     /// <summary>
@@ -110,7 +160,8 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
     /// <param name="parent">父 agent（状态来源）。</param>
     /// <param name="target">目标 agent（临时父/验收者，已有 fresh 模块空壳）。</param>
     /// <param name="excludeChildAgentId">提问者子 agent 的 Id，其对应的委托后端不被拷贝。</param>
-    private static void DeepCopyStateFromParent(Agent parent, Agent target, Guid excludeChildAgentId)
+    /// <param name="includeDelegationContext">是否深拷贝委托/汇报上下文（DelegationBackendModule/DelegationModule 展示模式）。临时对齐者传 false（自有本次委托 DelegationModule）。</param>
+    internal static void DeepCopyStateFromParent(Agent parent, Agent target, Guid excludeChildAgentId, bool includeDelegationContext = true)
     {
         // 1. ConversationModule 深拷贝（Serialize -> Deserialize，ReadArchive 先 ClearEntries 再重建）
         target.Conversation!.Deserialize(parent.Conversation!.Serialize());
@@ -123,7 +174,6 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
             dstWindow.Deserialize(json);
             dstWindow.Register(target);
             target.ContextManager!.RegisterContributor(dstWindow);
-            target.ToolRegistry!.RegisterVisibilityContributor(dstWindow);
         }
 
         // 3. CompressionModule 深拷贝（按需注册，父无则跳过；不拷贝 IsActive 运行时开关）
@@ -136,45 +186,54 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
             target.ContextManager!.RegisterContributor(dstCompression);
         }
 
-        // 4. DelegationBackendModule 深拷贝（展示模式，仅 HasReport=true 且非提问者后端）
-        //    HasReport=false 的后端（含提问者后端）不拷贝--Build() 门控自动过滤
-        //    提问者后端即使 HasReport=true 也不拷贝（提问上下文已在 ConversationModule 深拷贝中）
-        foreach (var srcBackend in parent.GetModules<DelegationBackendModule>())
+        if (includeDelegationContext)
         {
-            if (!srcBackend.HasReport)
-                continue;
+            // 4. DelegationBackendModule 深拷贝（展示模式，仅 HasReport=true 且非提问者后端）
+            //    HasReport=false 的后端（含提问者后端）不拷贝--Build() 门控自动过滤
+            //    提问者后端即使 HasReport=true 也不拷贝（提问上下文已在 ConversationModule 深拷贝中）
+            foreach (var srcBackend in parent.GetModules<DelegationBackendModule>())
+            {
+                if (!srcBackend.HasReport)
+                    continue;
 
-            if (srcBackend is SubAgentBackendModule sub && sub.ChildAgentId == excludeChildAgentId)
-                continue;
+                var json = srcBackend.Serialize();
+                var dstBackend = (DelegationBackendModule)Activator.CreateInstance(srcBackend.GetType(), nonPublic: true)!;
+                dstBackend.IsDisplayMode = true;
+                dstBackend.Deserialize(json);
+                target.ContextManager!.RegisterContributor(dstBackend);
+            }
 
-            var json = srcBackend.Serialize();
-            var dstBackend = (DelegationBackendModule)Activator.CreateInstance(srcBackend.GetType(), nonPublic: true)!;
-            dstBackend.IsDisplayMode = true;
-            dstBackend.Deserialize(json);
-            target.ContextManager!.RegisterContributor(dstBackend);
-            target.ToolRegistry!.RegisterVisibilityContributor(dstBackend);
-        }
-
-        // 5. DelegationModule 深拷贝（展示模式，父自身也是被委托者时才有）
-        if (parent.GetModule<DelegationModule>() is { } srcDelegation)
-        {
-            var json = srcDelegation.Serialize();
-            var dstDelegation = new DelegationModule();
-            dstDelegation.IsDisplayMode = true;
-            dstDelegation.Deserialize(json);
-            dstDelegation.Register(target);
-            target.ContextManager!.RegisterContributor(dstDelegation);
-            target.ToolRegistry!.RegisterVisibilityContributor(dstDelegation);
+            // 5. DelegationModule 深拷贝（展示模式，父自身也是被委托者时才有）
+            if (parent.GetModule<DelegationModule>() is { } srcDelegation)
+            {
+                var json = srcDelegation.Serialize();
+                var dstDelegation = new DelegationModule();
+                dstDelegation.IsDisplayMode = true;
+                dstDelegation.Deserialize(json);
+                dstDelegation.Register(target);
+                target.ContextManager!.RegisterContributor(dstDelegation);
+            }
         }
     }
 
     /// <summary>销毁临时父（SwitchToImplementation 或子退出后调用）。</summary>
     internal void DestroyTempParent()
     {
-        // C6 修复：取消临时父的 CTS
+        // Q1-a：先取消流程（句柄 CT 链接 tempParentCts）→ RunAsync finally 释放句柄；
+        // 再销毁 agent（幂等）。
         Module.TempParentCts?.Cancel();
+
+        // R5/IQ-R5-8：正常销毁路径释放临时父句柄（不经 Archive，不写元数据）。
+        // 不再同步 DisposeInternal——临时父若正在执行工具，工具句柄仍是临时父句柄子节点，
+        // 同步销毁会触发 HandleTreeDictionary「先子后父」fail-fast。句柄实际销毁由
+        // 临时父流程 RunAsync 的 finally 承担（届时工具句柄已由 FinalizeHandle 先销毁）。
+        Module.TempParentHandle = null;
+
         Module.TempParentCts?.Dispose();
         Module.TempParentCts = null;
+
+        // Q3：清除临时父存活标记（创建时写、销毁时清）
+        Module.ClearTempAgentMeta();
 
         if (Module.TempParentAgent is { } temp && !temp.IsDestroyed)
         {
@@ -192,8 +251,7 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
         var consecutiveIdle = 0;
-        const int nagThreshold = 1;   // 首次空闲 -> 注入 nag 提醒
-        const int maxConsecutive = 3; // 3 次连续空闲（9s）-> 取消信号
+        var nagged = false; // 是否已注入 nag 提醒
 
         try
         {
@@ -205,6 +263,7 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
                 if (signal is null || signal.Task.IsCompleted)
                 {
                     consecutiveIdle = 0;
+                    nagged = false;
                     continue;
                 }
 
@@ -217,19 +276,24 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
 
                 consecutiveIdle++;
 
-                if (consecutiveIdle == nagThreshold)
+                // 首次空闲：注入 nag 提醒，重置计数器给临时父充足响应时间（Q4 与验收者对称）
+                if (!nagged)
                 {
-                    // 首次空闲：注入 nag 提醒，要求调用工具
-                    tempParent.AgentFlow!.PostSignal(new UserInputSignal(
+                    tempParent.AgentFlow!.SubmitSystemInput(
                         "你已空闲但未调用 AnswerComplete。每次回复必须包含工具调用：编辑需求文档后调用 AnswerComplete 解除子 agent 阻塞。" +
-                        "不要回复纯文本。"));
+                        "不要回复纯文本。");
+                    nagged = true;
+                    consecutiveIdle = 0;
+                    continue;
                 }
-                else if (consecutiveIdle >= maxConsecutive)
+
+                // nag 后再次连续空闲 3 次（9s）-> 取消信号
+                if (consecutiveIdle >= 3)
                 {
-                    // 阈值耗尽：取消信号，解除子 agent 阻塞
                     signal.TrySetCanceled();
                     Module.CurrentAnswerSignal = null;
                     consecutiveIdle = 0;
+                    nagged = false;
                 }
             }
         }
@@ -295,7 +359,6 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         reviewerModule.ChildAgentId = childAgent.Id.ToString();
         reviewerModule.DelegationTypeId = dm.DelegationTypeId;
         reviewerModule.Register(reviewer);
-        reviewer.ToolRegistry!.RegisterVisibilityContributor(reviewerModule);
         reviewer.ContextManager!.RegisterContributor(reviewerModule); // D1 历史消息角色标记
 
         var childDocMgr = childAgent.GetModule<DocManagerModule>();
@@ -312,6 +375,15 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         // 存引用到 Module（不归档）
         Module.ReviewerAgent = reviewer;
 
+        // R5/IQ-R5-2/6a：验收者句柄经 AT 申请即注册（父句柄 = 创建者（子 agent）主句柄，纳入句柄树）
+        var reviewerHandle = childAgent.AgentTask!.CreateTempAgentHandle(
+            childAgent.MainHandle!, reviewer.Id, TempAgentCloneKind.Reviewer);
+        // AT 归属修复（grill/agent-at-归属 R2）：验收者继承创建者（子 agent）的 AT，与临时父修复对称。
+        reviewerHandle.SetTargetAgent(reviewer);
+        reviewer.AgentTask = childAgent.AgentTask;
+        reviewer.MainHandle = reviewerHandle;
+        Module.ReviewerHandle = reviewerHandle;
+
         // 配置合并
         reviewer.Config?.ConfigSystem?.Remerge();
 
@@ -319,19 +391,32 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         var reviewerCts = new CancellationTokenSource();
         Module.ReviewerCts = reviewerCts;
 
-        // 启动验收者 RunAsync（持续运行等待多轮验收，DestroyReviewer 时取消）
-        var flowSystem = reviewer.AgentFlow!.FlowSystem
-            ?? throw new InvalidOperationException("验收者 FlowSystem 未创建");
-        _ = flowSystem.RunAsync(reviewerCts.Token);
+        // Q1-a 统一流程入口：句柄 CT 链接 reviewerCts，经 AgentFlowModule.RunAsync(handle) 启动
+        reviewerHandle.Initialize(reviewerCts.Token);
+        _ = reviewer.AgentFlow!.RunAsync(reviewerHandle);
 
         // 启动验收者空闲监控
         _ = MonitorReviewerIdleAsync(reviewer, reviewerCts.Token);
+
+        // 问题1 修复：验收者句柄挂树 + SetTargetAgent 完成后触发树刷新（对称于 EnsureTempParent）
+        AgentRegistry.RequestTreeRefresh();
     }
 
     /// <summary>销毁验收者（RejectWithFeedback / 验收通过 / 超时善后 / Abort / 模块销毁时调用）。</summary>
     internal void DestroyReviewer()
     {
+        // Q1-a：先取消流程（句柄 CT 链接 reviewerCts）→ RunAsync finally 释放句柄；
+        // 再销毁 agent（幂等）。
         Module.ReviewerCts?.Cancel();
+
+        // R5/IQ-R5-8：正常销毁路径释放验收者句柄（不经 Archive，不写元数据）。
+        // 不再同步 DisposeInternal——验收者正在执行 AcceptAndReport/RejectWithFeedback 时，
+        // 工具句柄仍是验收者句柄子节点，同步销毁会触发 HandleTreeDictionary「先子后父」
+        // fail-fast 抛异常，中断 AcceptAndReport 导致 dm.LinkedCts.Cancel() 永不执行、
+        // 子 agent 不退出、汇报丢失（grill 汇报链路修复）。句柄实际销毁由验收者流程
+        // RunAsync 的 finally 承担（届时工具句柄已由 FinalizeHandle 先销毁）。
+        Module.ReviewerHandle = null;
+
         Module.ReviewerCts?.Dispose();
         Module.ReviewerCts = null;
 
@@ -379,10 +464,10 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
                 // 首次空闲：注入 nag 提醒，重置计数器给验收者充足响应时间
                 if (!nagged)
                 {
-                    reviewer.AgentFlow!.PostSignal(new UserInputSignal(
+                    reviewer.AgentFlow!.SubmitSystemInput(
                         "你已空闲但未做出验收判定。每次回复必须包含工具调用：" +
                         "审查通过则调 AcceptAndReport（先调 GetDelegationSchema 获取格式），" +
-                        "审查不通过则调 RejectWithFeedback。不要回复纯文本。"));
+                        "审查不通过则调 RejectWithFeedback。不要回复纯文本。");
                     nagged = true;
                     consecutiveIdle = 0; // 重置，给验收者时间响应 nag
                     continue;
@@ -434,22 +519,14 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
             var dm = childAgent.GetModule<DelegationModule>();
             if (dm is not null)
             {
-                var parentHandler = dm.ParentDelegationHandler;
-                DelegationBackendModule? backendModule = null;
-                if (parentHandler is not null)
-                    backendModule = parentHandler.FindByChildAgentId(childAgent.Id);
-
-                if (backendModule is not null)
+                var failureJson = System.Text.Json.JsonSerializer.Serialize(new
                 {
-                    var failureJson = System.Text.Json.JsonSerializer.Serialize(new
-                    {
-                        error = "review_round_limit",
-                        summary = "验收未通过，达到最大轮次",
-                        maxRounds = GrillDelegationModule.MaxReviewRounds
-                    });
-                    backendModule.WriteReport("Failure", failureJson);
-                    dm.LinkedCts.Cancel();
-                }
+                    error = "review_round_limit",
+                    summary = "验收未通过，达到最大轮次",
+                    maxRounds = GrillDelegationModule.MaxReviewRounds
+                });
+                dm.WriteReport("Failure", failureJson);
+                dm.LinkedCts.Cancel();
             }
             return ReviewInterceptionResult.RoundLimitReached;
         }
@@ -477,16 +554,16 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
         Module.CurrentReviewSignal = signal;
         reviewerModule.ReviewSignal = signal;
 
-        // 5. 投递审查请求（用 PostSignal 绕过 SubmitUserInput 的 IsFlowIdle 守卫）
+        // 5. 投递审查请求（QI21=a：经系统注入门户 SubmitSystemInput——忙碌时暂存不丢）
         var delegationModule = childAgent.GetModule<DelegationModule>();
         var delegationTypeId = delegationModule?.DelegationTypeId ?? "";
-        var delegationId = delegationModule?.ParentDelegationHandler?.FindByChildAgentId(childAgent.Id)?.DelegationId ?? "";
-        reviewer.AgentFlow!.PostSignal(new UserInputSignal(
+        var delegationId = delegationModule?.DelegationId ?? "";
+        reviewer.AgentFlow!.SubmitSystemInput(
             $"子 agent 已通过 SubmitReport 提交委托汇报，请审查其汇报内容与完成产物并决定确认（AcceptAndReport）或驳回（RejectWithFeedback）。\n" +
             $"当前验收轮次：{grillDelegation.ReviewRoundCount}/{GrillDelegationModule.MaxReviewRounds}。\n" +
             $"委托 ID：{delegationId}（委托类型 {delegationTypeId}）。\n" +
             $"子 agent 提交的汇报类型：{reportTypeId}，汇报全文见上下文的 review-input 区域。\n" +
-            $"确认即原样采纳子 agent 的汇报，请先验证汇报内容真实性（对照完成产物核实）并核对汇报格式（汇报类型与全文见 review-input 区域）合规。"));
+            $"确认即原样采纳子 agent 的汇报，请先验证汇报内容真实性（对照完成产物核实）并核对汇报格式（汇报类型与全文见 review-input 区域）合规。");
 
         // 6. await 验收信号（内部 12 分钟超时，独立于 ToolExecutionSystem 超时）
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -532,7 +609,7 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
     /// N-12：占位返回 CompletedTask 会产生"假句柄"（工厂创建后调用方误以为委托在运行）——
     /// 显式拒绝，防止经 DelegationBackendFactory 误用此契约。
     /// </summary>
-    public Task ExecuteAsync(DelegationHandle handle)
+    public Task ExecuteAsync(AgentHandle handle)
     {
         throw new NotSupportedException(
             "GrillBackend 不执行传统委托流程：AskQuestion/SubmitReport 经信号机制驱动，禁止经 ExecuteAsync 创建委托句柄。");
@@ -553,7 +630,7 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
     }
 
     /// <summary>唤醒--grill 不支持唤醒。</summary>
-    public Task ReactivateAsync(DelegationHandle newHandle, string mode, string? content)
+    public Task ReactivateAsync(AgentHandle newHandle, string mode, string? content)
     {
         throw new NotSupportedException("GrillBackend 不支持唤醒");
     }
@@ -563,7 +640,7 @@ public sealed class GrillBackendSystem : SystemBase, IDelegationBackendSystem
     /// Phase=Alignment 标记重新 grill（临时父下次 AskQuestion 重建）。
     /// Phase=Implementation 无需临时父，验收者下次 SubmitReport 拦截时重建。
     /// </summary>
-    public Task RestoreAsync(DelegationHandle handle)
+    public Task RestoreAsync(AgentHandle handle, AgentArchiveMetadata? archiveMeta = null)
     {
         Module.TempParentAgent = null;
         Module.CurrentAnswerSignal = null;

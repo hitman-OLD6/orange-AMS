@@ -59,7 +59,31 @@ _Avoid_: 分区（partition，旧架构概念，被构建优先度取代）、�
 _Avoid_: 遮罩上下文（mask context，旧架构概念，被构建上下文取代）
 
 **Section 顺序硬编码**：
-`BuildContext.SectionOrder` 骨架阶段硬编码为：`["system", "instruction", "context-prompt", "goal", "tool", "document", "operation-log", "hard-info-table", "conversation", "inquiry", "delegation", "kb-context", "kb-requirement", "kb-implementation", "plan"]`。`InjectOperation` 必须指定 section，若 section 不在 `SectionOrder` 中则抛异常（LLM 注意力机制要求严格顺序，特别是首位）。
+`BuildContext.SectionOrder` 硬编码在 `BuildContext.DefaultSectionOrder`。`InjectOperation` 必须指定 section，若 section 不在 `SectionOrder` 中则抛异常（LLM 注意力机制要求严格顺序，特别是首位）。排列按[前缀区](#前缀区prefix-zone)/[中间区](#中间区middle-zone)/[末尾区](#末尾区tail-zone)三区组织（2026-08-19 起，见 `grill/context-section-ordering/`）。
+
+**前缀区（Prefix Zone）**：
+section 排列的第一区，放**会话内稳定**内容——永久稳定项（system/instruction/delegation-workflow/context-prompt/goal）、变化罕见的[参考区](#参考区reference-zone)（skill/记忆/提示词片段缓存）与 `document`（失效文件窗口）+ 追加式[长期对话历史](#长期对话历史long-term-conversation)。参与前缀缓存，缓存命中点 = 长期对话历史末尾（追加式增长点）。高频变化内容（hard-info-table、phase、workspace 顶层内容列表）不得放入本区——更新即前缀断裂、缓存全失。
+_Avoid_: 把 hard-info-table/phase/workspace 顶层内容列表放入前缀区（压缩锚点/阶段切换/文件增删会变化）
+
+**中间区（Middle Zone）**：
+section 排列的第二区，放会话内可能变化的内容（hard-info-table、phase、role 提示词、workspace 环境信息、delegation 汇报、inquiry、review-input）。不参与前缀缓存，位于长期对话历史之后，处于 LLM 注意力低谷，变化不破坏前缀缓存。中间区**最后**为低频文档（doc-location、plan）。
+_Avoid_: 把变化内容放入前缀区或末尾区
+
+**末尾区（Tail Zone）**：
+section 排列的第三区，只放[最新对话](#最新对话latest-conversation)。LLM 注意力最强处，贴合模型对话历史后置习惯（doc-location/plan 已下移到中间区最后，不再占用末尾强注意力区）。
+_Avoid_: 把最新对话以外的变化内容大量堆入末尾区（挤占注意力）
+
+**参考区（Reference Zone）**：
+`reference` section——放稳定缓存的参考内容（skill 内容、记忆、提示词片段），经[注入缓存](#注入缓存injection-cache)缓存、变化概率低（用户编辑/卸载时才变）。位于前缀区，`goal` 之后、`document` 之前。
+_Avoid_: 把高频变化内容放入参考区；与 `hard-info-table`（压缩锚点专用）混淆
+
+**长期对话历史（Long-term Conversation）**：
+对话历史按长度双阈值分流后的**永久区部分**（最新对话段以外的全部对话），注入前缀区末尾。追加式增长点即前缀缓存命中点。
+_Avoid_: 长期对话（口语，歧义）
+
+**最新对话（Latest Conversation）**：
+对话历史按长度双阈值分流后的**最新段**（注入末尾区），长度 = `min(阈值2, max(0, L-阈值1))`；其余注入长期对话历史。阈值1=4000 字（永久区最小保留，早期对话全放前缀区命中 100%）、阈值2=500 字（后置区最大长度，注意力强化）。以条目为切分单位，从末尾向前贪婪累计。
+_Avoid_: 最近对话（口语）、最新 N 条（固定条数实现，勿混）
 
 ## 片段与消息密封
 
@@ -112,6 +136,10 @@ _Avoid_: 对话条目（conversation entry，旧架构概念，被上下文条�
 **用户输入类（User Input Entry）**：
 继承上下文条目类。作为 `UserRecord` 的薄层包装，持有单个 `UserRecord`，`ToMessages()` 返回单条消息列表。
 
+**上下文注入条目（Context Injection Entry）**：
+继承上下文条目类的独立条目类型，包裹单个 `UserRecord`（author=user、`OwnerRoleId` 即 ownerID），承载非对话轮次的注入内容（如委托/汇报、skill 窗口）。与用户输入类同构但语义独立：构建时由模块直接注入（不存入 `ConversationModule._entries`、不持久化），不参与连续 UserInputEntry 合并；ownerID 在写入/创建时快照（不随 role 切换漂移）。由上下文后处理模块（`RecordPostProcessModule`）按[通用 Role 可见性机制](../CONTEXT-delegation.md)与对话历史统一过滤。
+_Avoid_: 用户输入类（语义是用户真实输入）、SingleMessageEntry（通用单消息包装，无 ownerID 可见性语义）
+
 **对话历史注入**：
 ConversationModule 作为上下文贡献者，构建方法遍历上下文条目列表按序注入到上下文容器。解析结果类内部已保证 1+2N 协议合规顺序，注入时无需额外折叠。协议合规责任在解析结果类，容器保持通用。
 
@@ -162,6 +190,76 @@ _Avoid_: 工具日志（过于宽泛）
 
 **伪装 Tool 记录（Disguised Tool Record）**：
 Build 时在锚点助手消息的 `ParseResultEntry` 中生成的非真实 ToolCall/ToolResult 对。承载 Tool 语义日志，格式为 JSON string 数组。agent 看到的结构仍是"助手消息 -> tool call -> tool result"，但内容是压缩后的语义摘要，不是真实工具调用。用于在压缩后保持 agent 的工具调用心智模型。
+
+## 记忆系统
+
+**记忆系统（Memory System）**：
+第四种框架托管的文档系统（与 CONTEXT、需求/实现文档、工作区文档正交），存储于 `.ams/memory/`（与 `.ams/archives/` 平级），常驻磁盘、与 agent 归档/读档解耦，同工作区共享。由两类记忆构成：日志记忆 + 工作记忆，两者通过共享 memoryId 一对一映射成对。
+_Avoid_: 经验（experience）、任务知识库（KB，专指 grill 知识库）、链表（记忆间无链表引用关系）
+
+**日志记忆（Log Memory）**：
+记忆的一种，记录一个相对完整的任务。JSON 格式，携带时间戳 + 标题 + 四要素（需求/实现/过程/结果）。与工作记忆共享 memoryId 一对一映射（一个日志记忆对应一个工作记忆，同目录成对存放）。
+_Avoid_: 任务日志、日志（过于宽泛）
+
+**工作记忆（Work Memory）**：
+记忆的一种，记录任务的流程，由上下文管理者生成。未提交时工作记忆 = **记忆锚点列表**；提交后**退化为静态文本**（已剥离任务的摘要沉淀，不再可编辑）。与日志记忆共享 memoryId。
+_Avoid_: 流程记录、过程文档
+
+**记忆锚点（Memory Anchor）**：
+工作记忆（未提交）中的锚点条目，每条 = { 概括文本, coveredRecordIds[] }。由 CreateMemoryAnchor 工具生成：对已完成任务区段的对话历史条目创建锚点，同时标记这些条目为待删除。**与压缩投影体系的"锚点"（ReplaceWithSummary 投影）完全解耦**——不创建投影，待删除信息承载于锚点条目本身。DeleteMemoryAnchor 删除锚点（移除条目 + 解除覆盖标记）。提交记忆后锚点列表合并为静态文本，coveredRecordIds 在物理删除后丢弃。
+_Avoid_: 记忆锚（口语）、锚点（专指压缩投影锚点，勿混淆）
+
+**上下文管理者（Context Manager Role）**：
+原压缩 Role（CompressionRole）更名扩展，内部委托目标 Role。承担记忆维护 + 现有压缩双职责。只经内部委托执行，原 role 仅接触触发工具与汇报，不侵入原 role 思维链。
+_Avoid_: 压缩者（compression role，旧名）、上下文压缩者
+
+**上下文维护（Context Maintenance）**：
+上下文管理者经内部委托执行的完整流程，含两大板块：记忆维护阶段 + 现有压缩阶段。触发工具为 RequestContextMaintenance（原 RequestContextCompression 更名扩展），agent 一段工作完成后自主调用或框架自动触发（自动触发未实现）。
+_Avoid_: 上下文压缩（旧名，专指现有压缩阶段）
+
+**记忆维护阶段（Memory Maintenance Phase）**：
+上下文维护委托的第一阶段：划分任务区段 → 对已完成文件级任务逐个生成日志记忆 + 工作记忆 → 标记待删除 → 提交记忆 → 循环，直到无剩余已完成任务，随后进入现有压缩阶段。
+_Avoid_: 记忆阶段（口语）、记忆生成阶段（过于局部）
+
+**现有压缩阶段（Existing Compression Phase）**：
+上下文维护委托的第二阶段：对剥离已完成任务后剩余的上下文（简单任务/日常沟通/被压缩过的记忆/未完成任务）做锚点式投影压缩，复用现有压缩流程（投影/锚点/语义日志/硬信息表），最后 SubmitReport。
+_Avoid_: 压缩阶段（口语，与记忆维护阶段混淆）
+
+**任务区段（Task Segment）**：
+上下文管理者依据对话内容语义划分的任务单元（按"用户意图变化"划分）。文件级任务区段生成记忆，小于文件级（单函数小改、单文件局部微调、纯对话/查询）不新建记忆。
+_Avoid_: 任务段（口语）
+
+**待删除条目（Pending Deletion Entry）**：
+已被记忆锚点覆盖、等待提交记忆时物理删除的对话历史条目。待删除信息承载于**记忆锚点条目的 coveredRecordIds**（不创建压缩投影）。DeleteMemoryAnchor 可解除覆盖标记。提交记忆时一次性物理删除。
+_Avoid_: 删除标记（口语）、待删条目
+
+**提交记忆（Commit Memory）**：
+上下文管理者工具。从当前记忆锚点列表解析全部 coveredRecordIds 物理删除对话历史 + 清除上下文维护 role 自身对话记录 + 工作记忆从锚点列表退化为静态文本 + 记忆模块标记已提交并自动注入（管理者和原 role 均可见），然后保持 role 不变驱动下一轮上下文维护循环。不再遍历压缩投影（阶段二现有压缩的投影归 SubmitReport 后既有清理流程）。
+_Avoid_: 提交（过于宽泛，与 SubmitReport 混淆）
+
+**记忆元数据（Memory Metadata）**：
+日志记忆的展示内容，即标题 + 需求/实现/过程/结果四要素。由 CreateLogMemory 工具的入参（标题 + 四要素）直接构成。记忆模块 Build 时注入日志记忆（元数据）+ 工作记忆成对内容。
+_Avoid_: 记忆摘要（摘要指工作记忆的压缩产物）
+
+**记忆窗口化（Memory Window）**：
+对记忆 index 的窗口化加载方式——index.md 从简（标题 + 一句话摘要），agent 列出记忆时窗口化加载，据索引调用 ReadMemory 读详情。
+_Avoid_: 记忆浏览（口语）
+
+**卸载记忆（Unload Memory）**：
+从当前 agent 上下文窗口卸载记忆（停用对应记忆模块，Build 时跳过），记忆文件保留。
+_Avoid_: 删除记忆（删除指物理删除文件）
+
+**记忆模块（Memory Module）**：
+每记忆一个模块实例（模仿 FileWindowModule 模式），CreateLogMemory 创建并注册（未提交状态）。模块持有记忆引用（memoryId）+ 记忆根目录，经 [注入缓存](#注入缓存injection-cache) 注入日志记忆 + 工作记忆成对内容。**提交记忆**（CommitMemory）时标记为已提交并注入——对上下文管理者与原 role 均可见；可见性以"提交"为状态转换点。UnloadMemory 停用/删除实例（文件保留）。跨 role 切换保留，不被对话清理波及；归档仅持久化引用（memoryId+memoryRoot）+ 缓存内容（磁盘记忆文件为唯一权威源），读档后缓存非空时直接注入。
+_Avoid_: 记忆窗口（窗口专指 FileWindowModule）
+
+**注入缓存（Injection Cache）**：
+注入模块（如 SkillModule、MemoryModule）的中间缓存层——模块字段（内存态，随模块归档持久化），承载注入正文副本。源（skill 文件/MCP Prompt/记忆磁盘文件）是权威；缓存为空（首次）或 [缓存失效](#缓存失效cache-invalidation) 置位时从源拉取文本建立缓存，后续 build 用缓存注入不再访问源。用户可经 [外部可编辑接口](../Editing/IExternallyEditable.cs) 修改缓存内容而不动源；编辑不回写源，失效重建回归源。
+_Avoid_: 缓存（过于宽泛）、缓存副本
+
+**缓存失效（Cache Invalidation）**：
+注入模块的失效标记（bool 字段，经 [外部可编辑接口](../Editing/IExternallyEditable.cs) 快照暴露 + 随模块归档持久化）。勾选后下次 build 从源重新拉取文本并重建 [注入缓存](#注入缓存injection-cache)，随后**自动清除标记**。除非用户手动标记，缓存不自动重建（源文件被外部修改也不自动失效）；重建后必自动清除。
+_Avoid_: 缓存过期（时效性语义）、失效缓存
 
 ## 拓展输入模态
 

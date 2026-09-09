@@ -15,30 +15,19 @@ namespace Orange.Ams.Tests;
 /// 引擎工具包声明（tools:["basis"]）绑定、动态工具包声明（tools:["my-tools"]，csx 包）编译+注册+层2 绑定、
 /// Reload 重绑定（新 EnabledToolPackages 生效 / 卸载业务工具移除 / 机制必需保留）、已创建 agent 快照隔离。
 /// </summary>
-public class AssetPackageEndToEndTests : IDisposable
+[Collection("ams-tests")]
+public class AssetPackageEndToEndTests
 {
     private readonly string _root;
 
-    public AssetPackageEndToEndTests()
+    public AssetPackageEndToEndTests(TestTempDirFixture fixture)
     {
-        _root = Path.Combine(Path.GetTempPath(), "ams_assetpkg_e2e_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_root);
+        _root = fixture.CreateTempDir("ams-assetpkg");
         ToolPackageRegistry.Clear();
         FrameworkTagRegistry.Clear();
         ToolLoaderRegistry.Clear();
         FrameworkToolRegistry.Clear();
         ToolBindingService.UnloadDynamicSessions(Array.Empty<string>());
-    }
-
-    public void Dispose()
-    {
-        ToolBindingService.UnloadDynamicSessions(Array.Empty<string>());
-        ToolPackageRegistry.Clear();
-        FrameworkTagRegistry.Clear();
-        ToolLoaderRegistry.Clear();
-        FrameworkToolRegistry.Clear();
-        try { Directory.Delete(_root, true); } catch { }
-        BuiltInDefinitions.RegisterAll();
     }
 
     // ═══════════════ 工具方法 ═══════════════
@@ -117,7 +106,9 @@ public class AssetPackageEndToEndTests : IDisposable
     /// <summary>注册框架级工具（模拟 OrangeApp.Initialize 5.2）：机制必需 + 业务工具层1元数据。</summary>
     private static void RegisterFrameworkTools()
     {
-        FrameworkTagRegistry.RegisterTags(new[] { "basis", "ams" });
+        // ADR 0041：注册全部引擎包 tag（业务元数据注册按包 tag 校验）+ 机制必需包 tag
+        FrameworkTagRegistry.RegisterTags(
+            EngineToolCatalog.Packages.Keys.Concat(new[] { "delegation", "internal-delegation" }));
         var essentialMetadata = new List<ToolMetadata>();
         var scanner = new ToolReflectionScanner(FrameworkToolRegistry.Register, registerMetadata: m => essentialMetadata.Add(m));
         scanner.ScanType(typeof(DelegationTools));
@@ -236,11 +227,11 @@ public class AssetPackageEndToEndTests : IDisposable
     [Fact]
     public void EngineToolPackage_Declared_BindsToFrameworkRegistry()
     {
-        CreateAsset("version", "v1", "1.0", tools: new[] { "basis" });
+        CreateAsset("version", "v1", "1.0", tools: new[] { "workspace" });
         var mgr = Init(_root);
         RegisterFrameworkTools();
 
-        Assert.Equal(new[] { "basis" }, mgr.EnabledToolPackages);
+        Assert.Equal(new[] { "workspace" }, mgr.EnabledToolPackages);
         var warnings = new List<string>();
         var (engine, dynamic, skipped) = ToolBindingService.BindEnabledPackages(mgr.EnabledToolPackages, warnings);
 
@@ -248,8 +239,8 @@ public class AssetPackageEndToEndTests : IDisposable
         Assert.Equal(0, dynamic);
         Assert.Equal(0, skipped);
         Assert.Empty(warnings);
-        Assert.NotNull(FrameworkToolRegistry.Get("basis_GetCurrentTime"));
-        Assert.True(ToolPackageRegistry.IsExecutable("basis_GetCurrentTime"));
+        Assert.NotNull(FrameworkToolRegistry.Get("workspace_GetCurrentTime"));
+        Assert.True(ToolPackageRegistry.IsExecutable("workspace_GetCurrentTime"));
     }
 
     [Fact]
@@ -296,9 +287,9 @@ public class AssetPackageEndToEndTests : IDisposable
     [Fact]
     public void ReloadRebind_NewPackageTakesEffect_UnloadRemovesBusiness_KeepsEssential()
     {
-        // 初始：版本 v1 声明 basis；加载动态工具包 my-tools 供资产包 p1 声明
+        // 初始：版本 v1 声明 workspace；加载动态工具包 my-tools 供资产包 p1 声明
         CreateDynamicToolPackage(_root, "my-tools", "Echo", EchoSource());
-        CreateAsset("version", "v1", "1.0", tools: new[] { "basis" });
+        CreateAsset("version", "v1", "1.0", tools: new[] { "workspace" });
         CreateAsset("package", "p1", "1.0", tools: new[] { "my-tools" });
 
         var mgr = Init(_root);
@@ -310,27 +301,27 @@ public class AssetPackageEndToEndTests : IDisposable
         var agentRegistry = new ToolRegistryModule();
         var agent = TestAgentFactory.CreateWithToolRegistry(agentRegistry);
         agent.ToolRegistry!.LoadFrameworkTools();
-        Assert.Contains(agent.ToolRegistry.GetAll(), t => t.Name == "basis_GetCurrentTime");
+        Assert.Contains(agent.ToolRegistry.GetAll(), t => t.Name == "workspace_GetCurrentTime");
         Assert.DoesNotContain(agent.ToolRegistry.GetAll(), t => t.Name == "my-tools_Echo");
 
         // 加载资产包 p1 → Reload → 新 EnabledToolPackages 生效（basis + my-tools）
         Assert.True(mgr.LoadPackage("p1").Succeeded);
-        Assert.Equal(new[] { "basis", "my-tools" }, mgr.EnabledToolPackages);
+        Assert.Equal(new[] { "workspace", "my-tools" }, mgr.EnabledToolPackages);
         ToolBindingService.Rebind(mgr.EnabledToolPackages, warnings);
         Assert.NotNull(FrameworkToolRegistry.Get("my-tools_Echo"));
-        Assert.NotNull(FrameworkToolRegistry.Get("basis_GetCurrentTime"));
+        Assert.NotNull(FrameworkToolRegistry.Get("workspace_GetCurrentTime"));
 
         // 卸载资产包 p1 → Reload → 业务工具移除（机制必需保留）
         Assert.True(mgr.UnloadPackage("p1").Succeeded);
-        Assert.Equal(new[] { "basis" }, mgr.EnabledToolPackages);
+        Assert.Equal(new[] { "workspace" }, mgr.EnabledToolPackages);
         ToolBindingService.Rebind(mgr.EnabledToolPackages, warnings);
         Assert.Null(FrameworkToolRegistry.Get("my-tools_Echo"));   // 动态业务工具移除
-        Assert.NotNull(FrameworkToolRegistry.Get("basis_GetCurrentTime")); // 仍在启用
-        Assert.NotNull(FrameworkToolRegistry.Get("ams_SubmitDelegation")); // 机制必需保留
+        Assert.NotNull(FrameworkToolRegistry.Get("workspace_GetCurrentTime")); // 仍在启用
+        Assert.NotNull(FrameworkToolRegistry.Get("delegation_SubmitDelegation")); // 机制必需保留
 
         // 已创建 agent 快照隔离：旧工具池不变（仍无 my-tools_Echo，basis 旧实例仍在）
         Assert.DoesNotContain(agent.ToolRegistry.GetAll(), t => t.Name == "my-tools_Echo");
-        Assert.Contains(agent.ToolRegistry.GetAll(), t => t.Name == "basis_GetCurrentTime");
+        Assert.Contains(agent.ToolRegistry.GetAll(), t => t.Name == "workspace_GetCurrentTime");
     }
 }
 

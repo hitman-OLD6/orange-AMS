@@ -1,5 +1,6 @@
 using System.Text.Json;
 
+using Orange.Ams.Tests.TestHelpers;
 using Orange.Ams.Tools;
 
 using Xunit;
@@ -10,8 +11,16 @@ namespace Orange.Ams.Tests;
 /// 资产/工具结果 JSON 序列化编码守护测试（R4）：
 /// 序列化输出可读汉字（而非 \uXXXX），反序列化兼容旧转义格式。
 /// </summary>
+[Collection("ams-tests")]
 public class SerializationEncodingTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public SerializationEncodingTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     private sealed class SampleAsset
     {
         public string Id { get; set; } = "sample";
@@ -64,8 +73,7 @@ public class SerializationEncodingTests
     [Fact]
     public void ToolPackageStore_写盘含中文packageJson_输出可读汉字()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), "ams-serialization-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempRoot);
+        var tempRoot = _fixture.CreateTempDir("ams-serialization");
         try
         {
             ToolPackageStore.Configure(tempRoot);
@@ -89,7 +97,7 @@ public class SerializationEncodingTests
         }
         finally
         {
-            try { Directory.Delete(tempRoot, recursive: true); } catch { /* 清理失败不阻断 */ }
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 }

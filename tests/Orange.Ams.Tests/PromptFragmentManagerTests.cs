@@ -16,9 +16,16 @@ namespace Orange.Ams.Tests;
 /// 版本号校对（X.Y 相同保留 / 不同失效）、草稿/定稿（Z 递增 + 旧版本保留 + 草稿优先）、
 /// 反思状态注入（RoleModule.Build 开关切换）、AssetManager 集成（片段填充 / 缺失回退内联）。
 /// </summary>
+[Collection("ams-tests")]
 public class PromptFragmentManagerTests
 {
+    private readonly TestTempDirFixture _fixture;
     private static readonly JsonSerializerOptions JsonOpts = DefinitionsJsonOptions.Options;
+
+    public PromptFragmentManagerTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
 
     // ═══════════════ 片段文件读写往返 ═══════════════
 
@@ -108,7 +115,7 @@ public class PromptFragmentManagerTests
             PrepareEmptyManager(root);
             var text = PromptFragmentManager.Instance.GetText("AdapterRole");
             Assert.NotNull(text);
-            Assert.Contains("适配器助手", text);
+            Assert.Contains("前台助手", text);
             // 兜底不可编辑（GetInfo）
             var info = PromptFragmentManager.Instance.GetInfo("AdapterRole");
             Assert.NotNull(info);
@@ -346,12 +353,12 @@ public class PromptFragmentManagerTests
 
     // ═══════════════ 辅助 ═══════════════
 
-    private static string NewRoot()
-        => Path.Combine(Path.GetTempPath(), "ams_frag_test_" + Guid.NewGuid().ToString("N"));
+    private string NewRoot()
+        => _fixture.CreateTempDir("ams-frag");
 
     private static void DeleteRoot(string root)
     {
-        try { Directory.Delete(root, true); } catch { }
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
     }
 
     /// <summary>配置管理器（临时目录）+ 注册 TestRole 来源 + 写片段文件，返回 prompts 目录。</summary>

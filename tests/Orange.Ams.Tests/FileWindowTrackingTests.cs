@@ -11,19 +11,18 @@ namespace Orange.Ams.Tests;
 /// <summary>
 /// 文件窗口自动追踪集成测试——模拟"打开窗口→修改文件→Build 自动刷新"的真实场景。
 /// </summary>
+[Collection("ams-tests")]
 public class FileWindowTrackingTests : IDisposable
 {
     private readonly string _tempDir;
 
-    public FileWindowTrackingTests()
+    public FileWindowTrackingTests(TestTempDirFixture fixture)
     {
-        _tempDir = Path.Combine(Path.GetTempPath(), "ams-fwt-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(_tempDir);
+        _tempDir = fixture.CreateTempDir("ams-fwt");
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_tempDir, recursive: true); } catch { /* ignore */ }
         AgentRegistry.Clear();
     }
 
@@ -42,7 +41,7 @@ public class FileWindowTrackingTests : IDisposable
         // 2. 打开窗口（行 1-50）
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(_tempDir);
         var context = new ToolCallContext("call", new Dictionary<string, object?>(), agent);
-        BasicTools.OpenFileWindow("code.cs", lineCount: 50, context: context);
+        FileReadTools.OpenFileWindow("code.cs", lineCount: 50, context: context);
         var module = agent.GetModules<FileWindowModule>()[0];
 
         Assert.False(module.IsStale);
@@ -70,7 +69,7 @@ public class FileWindowTrackingTests : IDisposable
 
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(_tempDir);
         var context = new ToolCallContext("call", new Dictionary<string, object?>(), agent);
-        BasicTools.OpenFileWindow("code.cs", lineCount: 30, context: context);
+        FileReadTools.OpenFileWindow("code.cs", lineCount: 30, context: context);
         var module = agent.GetModules<FileWindowModule>()[0];
 
         // 修改第 10 行
@@ -93,7 +92,7 @@ public class FileWindowTrackingTests : IDisposable
 
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(_tempDir);
         var context = new ToolCallContext("call", new Dictionary<string, object?>(), agent);
-        BasicTools.OpenFileWindow("code.cs", lineCount: 20, context: context);
+        FileReadTools.OpenFileWindow("code.cs", lineCount: 20, context: context);
         var module = agent.GetModules<FileWindowModule>()[0];
 
         // 彻底改写
@@ -115,7 +114,7 @@ public class FileWindowTrackingTests : IDisposable
 
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(_tempDir);
         var context = new ToolCallContext("call", new Dictionary<string, object?>(), agent);
-        BasicTools.OpenFileWindow("numbers.txt", lineCount: 50, context: context);
+        FileReadTools.OpenFileWindow("numbers.txt", lineCount: 50, context: context);
         var module = agent.GetModules<FileWindowModule>()[0];
 
         // 改一行：42 → 999
@@ -137,7 +136,7 @@ public class FileWindowTrackingTests : IDisposable
 
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(_tempDir);
         var context = new ToolCallContext("call", new Dictionary<string, object?>(), agent);
-        BasicTools.OpenFileWindow("numbers2.txt", lineCount: 30, context: context);
+        FileReadTools.OpenFileWindow("numbers2.txt", lineCount: 30, context: context);
         var module = agent.GetModules<FileWindowModule>()[0];
 
         // 改 20 行（超过一半）
@@ -170,7 +169,7 @@ public class FileWindowTrackingTests : IDisposable
         var agent = TestAgentFactory.CreateWithWorkspaceRoot(_tempDir);
         var context = new ToolCallContext("call", new Dictionary<string, object?>(), agent);
         // 打开窗口从第 4 行开始（"using System;"）
-        BasicTools.OpenFileWindow("code.cs", startLine: 4, lineCount: 5, context: context);
+        FileReadTools.OpenFileWindow("code.cs", startLine: 4, lineCount: 5, context: context);
         var module = agent.GetModules<FileWindowModule>()[0];
         var originalStartLine = module.StartLine;
 

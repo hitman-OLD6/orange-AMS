@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 
 using Orange.Ams.Context;
+using Orange.Ams.Handles;
 using Orange.Ams.Mcp;
 using Orange.Ams.Modules;
 using Orange.Ams.Serialization;
@@ -16,6 +17,9 @@ namespace Orange.Ams.Systems;
 /// </summary>
 public sealed class ArchiveSystem : SystemBase
 {
+    /// <summary>句柄元数据存档条目 typeName（分层写入：每 agent 存档写自己持有的子句柄元数据列表）。</summary>
+    public const string HandleMetadataTypeName = "HandleMetadata";
+
     /// <summary>普通模块类型注册表（typeName → Type），供读档反射创建空壳。</summary>
     private static readonly Dictionary<string, Type> OrdinaryModuleTypes = new()
     {
@@ -25,10 +29,12 @@ public sealed class ArchiveSystem : SystemBase
         [nameof(AnswerModule)] = typeof(AnswerModule),
         [nameof(DocManagerModule)] = typeof(DocManagerModule),
         [nameof(GrillDelegationModule)] = typeof(GrillDelegationModule),
+        // 主 agent 间委托的 grill 编排模块（所有主 agent 持有，读档需重建）
+        [nameof(MainAgentGrillModule)] = typeof(MainAgentGrillModule),
+        // AT 标题模块（所有主 agent 持有，读档需重建）
+        [nameof(AtTitleModule)] = typeof(AtTitleModule),
         [nameof(InquiryModule)] = typeof(InquiryModule),
         [nameof(InquiryProjectionModule)] = typeof(InquiryProjectionModule),
-        // 委托后端重构新增（S5/S8）
-        [nameof(SubAgentBackendModule)] = typeof(SubAgentBackendModule),
         // 内部委托后端重构新增
         [nameof(InternalDelegationBackendModule)] = typeof(InternalDelegationBackendModule),
         [nameof(InternalDelegationContextModule)] = typeof(InternalDelegationContextModule),
@@ -39,7 +45,6 @@ public sealed class ArchiveSystem : SystemBase
         [nameof(RecordPostProcessModule)] = typeof(RecordPostProcessModule),
         // 读档恢复补全：以下模块归档时存在但读档时被静默跳过
         [nameof(GrillBackendModule)] = typeof(GrillBackendModule),
-        [nameof(PhasedPlanningBackendModule)] = typeof(PhasedPlanningBackendModule),
         [nameof(PhaseManagementModule)] = typeof(PhaseManagementModule),
         [nameof(PlanDocumentModule)] = typeof(PlanDocumentModule),
         [nameof(McpConnectionModule)] = typeof(McpConnectionModule),
@@ -60,6 +65,13 @@ public sealed class ArchiveSystem : SystemBase
 
     private IArchiveStore Store => ((ArchiveModule)Host).Store;
 
+    /// <summary>
+    /// 归档互斥锁：防同一 AT 的「空闲自动归档（AutoSave，内核 fire-and-forget）」与「显式归档（保存/销毁并归档）」
+    /// 并发写 index.json/存档文件导致的竞态（版本号冲突 + File.WriteAllText 交错写坏文件）。
+    /// 主 agent 锁串行化整棵归档树（递归子 agent 归档也在锁内），AutoSave 与 ExternalRequest 依次执行。
+    /// </summary>
+    private readonly object _archiveGate = new();
+
     public ArchiveSystem(ArchiveModule host, Agent owner) : base(host, owner) { }
 
     // ═══════════════════════════════════════════
@@ -73,13 +85,57 @@ public sealed class ArchiveSystem : SystemBase
     /// <returns>完整存档 ID（{agentId}#{version}）。</returns>
     public string Archive(Agent agent, ArchiveReason reason, string relativePath = "")
     {
+        lock (_archiveGate)
+        {
+            return ArchiveCore(agent, reason, relativePath);
+        }
+    }
+
+    private string ArchiveCore(Agent agent, ArchiveReason reason, string relativePath)
+    {
         ArgumentNullException.ThrowIfNull(agent);
+        // 销毁守卫：AutoSave 的 fire-and-forget 任务可能在 agent.Destroy() 之后才拿到锁，
+        // 此时各模块已置 null，归档已销毁 agent 会写空/损坏存档并覆盖 index——直接跳过。
+        if (agent.IsDestroyed)
+            return string.Empty;
         var isAuto = reason == ArchiveReason.AutoSave;
 
-        // 1. 递归归档活跃子 agent（遍历 DelegationBackendModule 触发后端 System.Archive()）
-        // S1 修复：不再因 ChildArchiveId 已设置而 skip--以内存最新状态为准，全部覆写归档。
-        // 不在内存中的子 agent（已销毁）由 SubAgentBackendSystem.Archive() 的 null/destroyed 守卫跳过。
-        // 用 AllModules.OfType 因 GetModules<T> 精确匹配不返回子类（SubAgentBackendModule/InternalDelegationBackendModule）
+        // 1. 递归归档活跃子 agent：
+        //    1a. 服务类委托（经 AT 句柄树触发服务 Archive()）——服务类子 agent 不再注册为模块；
+        //    1b. 模块类委托（InternalDelegation/Grill，仍注册为模块）——保留 DelegationBackendModule 遍历分支。
+        //    子 agent 已销毁/未注册由各服务/后端 Archive() 的 null/destroyed 守卫跳过。
+        // 1a. 服务类子 agent（经 AT 句柄树）
+        if (agent.AgentTask is not null && agent.MainHandle is not null)
+        {
+            foreach (var childHandle in agent.AgentTask.Handles.GetChildren<AgentHandle>(agent.MainHandle))
+            {
+                if (childHandle.BackendSystem is not { } service)
+                    continue;
+                if (childHandle.TargetAgentId is not Guid childAgentId || childAgentId == Guid.Empty)
+                    continue;
+
+                // 计算子 agent 的 relativePath 并设置到服务上，供服务 Archive() 读取
+                var childRelativePath = string.IsNullOrEmpty(relativePath)
+                    ? $"{agent.Id}/children/{childAgentId}"
+                    : $"{relativePath}/children/{childAgentId}";
+
+                if (service is DelegationService ds)
+                {
+                    ds.ArchiveRelativePath = childRelativePath;
+                    // 自动存档时子 agent 归档原因同样用 AutoSave（override 模式，服务优先读取）
+                    if (isAuto)
+                        ds.ArchiveReasonOverride = ArchiveReason.AutoSave;
+                }
+                service.Archive();
+                if (service is DelegationService ds2)
+                {
+                    ds2.ArchiveRelativePath = null; // 重置
+                    ds2.ArchiveReasonOverride = null; // 重置
+                }
+            }
+        }
+
+        // 1b. 模块类委托（InternalDelegation/Grill 仍注册为模块；ResolveChildAgentId 均返回空，无递归子 agent）
         foreach (var backendModule in agent.AllModules.OfType<DelegationBackendModule>())
         {
             // S2：计算子 agent 的 relativePath 并设置到模块上，供后端 System.Archive() 读取
@@ -122,6 +178,10 @@ public sealed class ArchiveSystem : SystemBase
             }
         }
 
+        // 3b. 追加句柄元数据条目（S6 分层写入：每 agent 存档写自己持有的子句柄元数据列表，类断裂前 HandleManagerModule 序列化）。
+        //     仅写入以本 agent 主句柄为父句柄的子句柄元数据；读档逐层恢复汇总到 AT 内存字典。
+        AppendHandleMetadataEntry(agent, modulesArray);
+
         // 4. 组装存档数据
         var archiveId = ArchiveIdFormatter.Format(agent.Id, version);
         var timestamp = DateTimeOffset.UtcNow;
@@ -138,14 +198,31 @@ public sealed class ArchiveSystem : SystemBase
         // 5. 存档
         Store.Save(agent.Id, version, data, relativePath);
 
-        // 6. 主 agent 归档后构建 meta.json + 更新 index.json
+        // 6. 主 agent 归档后构建 meta.json + 更新 index.json + 写 at-snapshot.json（阶段 4 G4）
         if (IsMainAgent(agent))
         {
             BuildAndSaveMeta(agent, archiveId);
             UpdateIndex(agent, archiveId, timestamp, isAuto);
+            SaveAtSnapshot(agent);
         }
 
         return archiveId;
+    }
+
+    /// <summary>
+    /// 写 at-snapshot.json（阶段 4 G4）——主 agent 归档时把 AT 归档快照独立落盘（覆盖式单文件 = 最新版快照，裁定 3-a）。
+    /// 快照承载「句柄树元数据 + 每 agent 步骤位置 + 自动激活列表」，供读档恢复句柄元数据/跨 AT 诊断（Q1-a-1）。
+    /// meta.json 的 HandleTree 字段不再写入新数据（保留为可空字段做旧存档兼容）。
+    /// 无 AT/归档管理器时跳过（不写快照）。
+    /// </summary>
+    private void SaveAtSnapshot(Agent mainAgent)
+    {
+        var archiveManager = mainAgent.AgentTask?.ArchiveManager;
+        if (archiveManager is null)
+            return;
+        var nodes = archiveManager.BuildSnapshot(mainAgent);
+        var snapshot = Handles.ArchiveManager.SerializeSnapshot(mainAgent.Id, DateTime.UtcNow, nodes);
+        Store.SaveSnapshot(mainAgent.Id, snapshot);
     }
 
     // ═══════════════════════════════════════════
@@ -207,24 +284,16 @@ public sealed class ArchiveSystem : SystemBase
         }
     }
 
-    /// <summary>判断 agent 是否为主 agent（无 DelegationModule 或 ParentAgentId 为空）。</summary>
-    private static bool IsMainAgent(Agent agent)
-    {
-        var delModule = agent.GetModule<DelegationModule>();
-        return delModule is null || delModule.ParentAgentId == Guid.Empty;
-    }
+    /// <summary>判断 agent 是否为主 agent（IsMainAgent 运行时标志；主 agent 间委托后主 agent 亦持多委托容器，故不再用 ParentAgentId 反推）。</summary>
+    private static bool IsMainAgent(Agent agent) => agent.IsMainAgent;
 
-    /// <summary>从后端模块获取子 agent ID。</summary>
+    /// <summary>从后端模块获取子 agent ID（模块类后端 InternalDelegation/Grill 返回空；服务类后端已不注册为模块）。</summary>
     private static Guid GetChildAgentId(DelegationBackendModule backendModule)
     {
-        if (backendModule is SubAgentBackendModule subModule)
-            return subModule.ChildAgentId;
-        if (backendModule is PhasedPlanningBackendModule phaseModule)
-            return phaseModule.ChildAgentId;
-        return Guid.Empty;
+        return backendModule.ResolveChildAgentId();
     }
 
-    /// <summary>构建并保存 meta.json。</summary>
+    /// <summary>构建并保存 meta.json（阶段 4 G4：HandleTree 不再写入新数据，AT 归档快照改经 <see cref="SaveAtSnapshot"/> 独立落盘 at-snapshot.json）。</summary>
     private void BuildAndSaveMeta(Agent mainAgent, string mainArchiveId)
     {
         var meta = new ArchiveMeta
@@ -232,25 +301,62 @@ public sealed class ArchiveSystem : SystemBase
             MainAgentId = mainAgent.Id,
             LatestArchiveId = mainArchiveId,
             Children = BuildMetaChildren(mainAgent, ""),
+            // HandleTree 保留为可空字段做旧存档兼容（旧存档仍有快照可被 DelegationTools 回退读取），不再写入新数据。
         };
         Store.SaveMeta(mainAgent.Id, meta);
     }
 
-    /// <summary>递归构建子 agent 树的 MetaChildEntry 列表。</summary>
+    /// <summary>
+    /// 追加句柄元数据条目到 agent 存档 modulesArray（S6 分层写入）。
+    /// 写入"以本 agent 主句柄为父句柄"的子句柄元数据列表（该 agent 持有的子句柄）。
+    /// 无主句柄/归档管理器/子句柄元数据时跳过。
+    /// </summary>
+    private static void AppendHandleMetadataEntry(Agent agent, JsonArray modulesArray)
+    {
+        var archiveManager = agent.AgentTask?.ArchiveManager;
+        var mainHandleId = agent.MainHandle?.HandleId;
+        if (archiveManager is null || mainHandleId is null)
+            return;
+
+        var ownedMetadata = archiveManager.GetChildren(mainHandleId);
+        if (ownedMetadata.Count == 0)
+            return;
+
+        modulesArray.Add(new JsonObject
+        {
+            ["typeName"] = HandleMetadataTypeName,
+            ["data"] = new JsonObject
+            {
+                ["metadata"] = ArchiveManager.SerializeList(ownedMetadata),
+            },
+        });
+    }
+
+    /// <summary>
+    /// 递归构建子 agent 树的 MetaChildEntry 列表——经 <see cref="ArchiveManager"/> 句柄元数据
+    /// （服务类委托的 ChildArchiveId/TargetAgentId 已迁句柄元数据；模块类委托无子 agent，不产生条目）。
+    /// </summary>
     private List<MetaChildEntry> BuildMetaChildren(Agent parent, string parentRelativePath)
     {
         var children = new List<MetaChildEntry>();
-        foreach (var backendModule in parent.AllModules.OfType<DelegationBackendModule>())
+        var archiveManager = parent.AgentTask?.ArchiveManager;
+        if (archiveManager is null || parent.MainHandle is null)
+            return children;
+
+        var metadata = archiveManager.GetChildren(parent.MainHandle.HandleId);
+        foreach (var meta in metadata)
         {
-            var childAgentId = GetChildAgentId(backendModule);
-            if (childAgentId == Guid.Empty)
+            // 主通道受理句柄元数据（目标 = 同级主 agent，非子 agent）不纳入 meta.json 子树（S2 修复）
+            if (meta.IsMainChannel)
+                continue;
+            if (meta.TargetAgentId is not Guid childAgentId || childAgentId == Guid.Empty)
                 continue;
 
             var childRelativePath = string.IsNullOrEmpty(parentRelativePath)
                 ? $"children/{childAgentId}"
                 : $"{parentRelativePath}/children/{childAgentId}";
 
-            var childArchiveId = backendModule.ChildArchiveId ?? "";
+            var childArchiveId = meta.ChildArchiveId ?? "";
 
             List<MetaChildEntry> grandChildren;
             var childAgent = AgentRegistry.Get(childAgentId);
@@ -304,19 +410,27 @@ public sealed class ArchiveSystem : SystemBase
         var index = Store.LoadIndex() ?? new ArchiveIndex();
         var roleId = mainAgent.Role?.RoleId ?? "Unknown";
         var displayName = $"{roleId} ({mainAgent.Id.ToString("N")[..8]})";
+        var title = mainAgent.GetModule<AtTitleModule>()?.Title ?? "";
 
         var childAgentIds = new List<Guid>();
-        foreach (var backendModule in mainAgent.AllModules.OfType<DelegationBackendModule>())
+        var archiveManager = mainAgent.AgentTask?.ArchiveManager;
+        if (archiveManager is not null && mainAgent.MainHandle is not null)
         {
-            var childId = GetChildAgentId(backendModule);
-            if (childId != Guid.Empty)
-                childAgentIds.Add(childId);
+            foreach (var meta in archiveManager.GetChildren(mainAgent.MainHandle.HandleId))
+            {
+                // 主通道受理句柄元数据（目标 = 同级主 agent）不纳入 ChildAgentIds（S2 修复）
+                if (meta.IsMainChannel)
+                    continue;
+                if (meta.TargetAgentId is Guid childId && childId != Guid.Empty)
+                    childAgentIds.Add(childId);
+            }
         }
 
         var existing = index.MainAgents.FirstOrDefault(e => e.AgentId == mainAgent.Id);
         if (existing is not null)
         {
             existing.DisplayName = displayName;
+            existing.Title = title;
             existing.AgentType = roleId;
             existing.LastArchivedAt = timestamp;
             existing.LatestArchiveId = archiveId;
@@ -329,6 +443,7 @@ public sealed class ArchiveSystem : SystemBase
             {
                 AgentId = mainAgent.Id,
                 DisplayName = displayName,
+                Title = title,
                 AgentType = roleId,
                 CreatedAt = timestamp,
                 LastArchivedAt = timestamp,
@@ -409,10 +524,11 @@ public sealed class ArchiveSystem : SystemBase
     /// <summary>
     /// 查看看档--从存档重建孤儿 Agent（不激活生命周期）。
     /// 与 <see cref="Load"/> 的区别：
-    /// - skipRestore=true：不调 RestoreFlowState（无 pending 工具重试/委托恢复 fire-and-forget）。
+    /// - skipRestore=true：展示模式（委托后端/委托模块 IsDisplayMode=true）+ 跳过 MCP 重连/动态工具包恢复；
+    ///   恢复编排已迁入 AgentHandle.Restore()（Q6:b），BuildAgentFromArchive 尾部不再触发，skipRestore 仅作展示模式标记。
     /// - skipRegistry=true：不注册到 AgentRegistry（孤儿 agent 由归档查看器管理生命周期）。
     /// - toolSourceAgent=null：不注入工具/AiServiceManager（查看模式不执行工具）。
-    /// - 不递归读档子 agent（RestoreFlowState 跳过，委托恢复分支不触发）。
+    /// - 不递归读档子 agent（查看模式不接恢复编排）。
     /// 返回的孤儿 agent 的 ConversationModule.Entries 可读（对话记录可展示）。
     /// </summary>
     /// <param name="archiveId">完整存档 ID（{agentId}#{version}）。</param>
@@ -425,14 +541,32 @@ public sealed class ArchiveSystem : SystemBase
     }
 
     /// <summary>
+    /// 嵌入读档（Embed Load）——UI 激活归档子 agent 专用（grill/归档子agent激活）。
+    /// 与 <see cref="Load"/> 的区别：skipRestore=true（展示模式，不激活生命周期、不启动 RunAsync）。
+    /// 与 <see cref="LoadForView"/> 的区别：skipRegistry=false（注册 AgentRegistry，Agent 构造自动
+    /// AgentRegistry.Register + RequestTreeRefresh），toolSourceAgent=Owner（父 agent，注入工具 + AiServiceManager）。
+    /// 保留存档时的 Agent.Id（父侧 SubAgentBackendModule.ChildAgentId 匹配依赖）。
+    /// 生成的空闲态子 agent 嵌入 agent 树原父节点下，供用户阅读上下文；不接收用户输入。
+    /// </summary>
+    /// <param name="archiveId">子 agent 完整存档 ID（{agentId}#{version}）。</param>
+    /// <returns>已注册 AgentRegistry 的空闲态子 agent 实例。</returns>
+    public Agent LoadForEmbed(string archiveId)
+    {
+        var data = Store.Load(archiveId)
+            ?? throw new InvalidOperationException($"存档 '{archiveId}' 不存在");
+        return BuildAgentFromArchive(Store, data, toolSourceAgent: Owner, skipRestore: true, skipRegistry: false);
+    }
+
+    /// <summary>
     /// 从存档数据重建 Agent（静态，供 AgentBuilder.Load 顶层入口 + 递归读档共用）。
     /// </summary>
     /// <param name="store">存档存储后端。</param>
     /// <param name="archiveData">存档 JsonObject。</param>
     /// <param name="toolSourceAgent">工具/AiServiceManager 来源 Agent（子 agent 读档时为父；顶层为 null）。</param>
-    /// <param name="skipRestore">是否跳过 RestoreFlowState（查看看档用，默认 false）。</param>
+    /// <param name="skipRestore">展示模式标记（查看看档用，默认 false）；恢复编排已迁入 AgentHandle.Restore()，不控制恢复。</param>
     /// <param name="skipRegistry">是否跳过 AgentRegistry 注册（孤儿 agent 用，默认 false）。</param>
-    internal static Agent BuildAgentFromArchive(IArchiveStore store, JsonObject archiveData, Agent? toolSourceAgent, bool skipRestore = false, bool skipRegistry = false)
+    /// <param name="skipHandleMetadata">是否跳过句柄元数据恢复到 toolSourceAgent（跨 AT 克隆源重建用，避免把源 agent 的句柄元数据污染目标主 agent 的 ArchiveManager，默认 false）。</param>
+    internal static Agent BuildAgentFromArchive(IArchiveStore store, JsonObject archiveData, Agent? toolSourceAgent, bool skipRestore = false, bool skipRegistry = false, bool skipHandleMetadata = false)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(archiveData);
@@ -464,14 +598,21 @@ public sealed class ArchiveSystem : SystemBase
         //    skipRestore=true（查看看档）时，委托后端/委托模块以展示模式重建
         DeserializeModules(agent, modulesArray, isDisplayMode: skipRestore);
 
+        // 4b. 工作区模块条件注册（读档路径）：DeserializeModules 已恢复 ConfigModule._configs（存档配置快照），
+        //     须在下方 Remerge 之前判定——Remerge 会用当前框架配置重建 _configs，会覆盖存档快照（工作区模块读档注册修复）。
+        agent.RegisterWorkspaceModuleIfEnabled();
+
         // 5. 注入工具 + AiServiceManager（从 toolSourceAgent）
         if (toolSourceAgent is not null)
         {
             InjectRuntimeDependencies(agent, toolSourceAgent);
         }
 
-        // 5b. 重建 DelegationHandlerModule 映射（DeserializeModules 后后端模块已就绪，映射字典需从实例重建）
-        agent.DelegationHandler?.RebuildMappings(agent);
+        // 5b. 读档恢复句柄元数据（S6 分层读档：逐层恢复 → 汇总到 AT 内存字典）。
+        //      经 toolSourceAgent（父 agent）的 AT 归档管理器恢复本 agent 存档中的句柄元数据。
+        //      skipHandleMetadata=true（跨 AT 克隆源重建）时跳过，避免污染目标主 agent 的 ArchiveManager。
+        if (!skipHandleMetadata)
+            RestoreHandleMetadata(modulesArray, toolSourceAgent);
 
         // 5c. Config Remerge（DeserializeModules 恢复 RoleModule + ConfigModule 后需重新合并配置覆盖）
         agent.Config?.ConfigSystem?.Remerge();
@@ -498,14 +639,9 @@ public sealed class ArchiveSystem : SystemBase
             }
         }
 
-        // 6. ADR 0027：恢复流程状态（重试 pending 工具 + 恢复委托）。不启动 RunAsync（归调用方）。
-        //    原 RestoreArchivedChildren（递归读档子 agent）职责并入此方法的委托分支。
-        //    恢复编排为 fire-and-forget（RestorePendingAsync/RestoreDelegationAsync 均不阻塞），
-        //    同步执行确保所有恢复任务在本方法返回前已启动。
-        //    查看看档（skipRestore=true）跳过恢复编排。
-        if (!skipRestore)
-            RestoreFlowState(agent);
-
+        // 6. R9：恢复流程状态已迁入 AgentHandle.Restore()（Q6:b 静态编排完全删除）。
+        //    BuildAgentFromArchive 尾部不再触发恢复——顶层由根句柄 Restore(true) 承担（宿主触发，见实现文档 2），
+        //    子 agent 由父句柄经 RestoreAsync 重建后隐式递归。skipRestore 参数保留（兼容既有调用方 + 展示模式标记）。
         return agent;
     }
 
@@ -568,6 +704,94 @@ public sealed class ArchiveSystem : SystemBase
         }
     }
 
+    /// <summary>
+    /// 主 agent 读档恢复句柄元数据（R11，S19）——读主 agent 存档中的 HandleMetadata 条目，
+    /// 恢复到新 AT 的 ArchiveManager。主 agent 顶层读档（<see cref="BuildAgentFromArchive"/> 用
+    /// toolSourceAgent=null）时 <see cref="RestoreHandleMetadata"/> 会跳过，故由 app 层在创建 AT 后调用，
+    /// 使根句柄 <c>Restore(true)</c> 能经元数据递归读档子 agent、父 agent 读档后能经句柄元数据定位子 agent 存档取汇报。
+    /// </summary>
+    /// <param name="store">存档存储后端。</param>
+    /// <param name="archiveId">主 agent 完整存档 ID（{agentId}#{version}）。</param>
+    /// <param name="archiveManager">主 agent 读档后新建 AT 下辖的归档管理器。</param>
+    public static void LoadMainAgentHandleMetadata(IArchiveStore store, string archiveId, Handles.ArchiveManager archiveManager)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(archiveManager);
+        ArgumentException.ThrowIfNullOrWhiteSpace(archiveId);
+
+        // 阶段 4 G4：优先读 at-snapshot.json（新存档路径）——快照 nodes 恢复整树句柄元数据（含 StepId）。
+        // 单文件 = 最新版快照（裁定 3-a）：激活读档面向 index.LatestArchiveId（最新版），历史版本激活读档用最新快照（已知限制）。
+        if (ArchiveIdFormatter.TryParse(archiveId, out var mainAgentId, out _))
+        {
+            var snapshot = store.LoadSnapshot(mainAgentId);
+            if (snapshot is not null)
+            {
+                var (_, _, nodes) = Handles.ArchiveManager.DeserializeSnapshot(snapshot);
+                archiveManager.Restore(nodes.Select(ToHandleMetadata).ToList());
+                return;
+            }
+        }
+
+        // 向后兼容：旧存档（快照在 modulesArray 的 HandleMetadata 条目）走原路径
+        var data = store.Load(archiveId);
+        if (data is null)
+            return;
+        var modulesArray = data.GetArray("modules");
+        if (modulesArray is null)
+            return;
+        archiveManager.Restore(ExtractHandleMetadata(modulesArray));
+    }
+
+    /// <summary>快照节点 → 句柄元数据（读档恢复用）。快照不承载 Intent/PendingUserInput，统一恢复模型由 StepId 推导（Intent 用默认 StopTerminate）。</summary>
+    private static Handles.AgentArchiveMetadata ToHandleMetadata(HandleSnapshotEntry node) => new()
+    {
+        HandleId = node.HandleId,
+        ParentHandleId = node.ParentHandleId,
+        TargetAgentId = node.TargetAgentId,
+        StepId = node.StepId,
+        Intent = Handles.ArchiveIntent.StopTerminate,
+        PendingUserInput = null,
+        ConversationBoundary = 0,
+        Purpose = node.Purpose,
+        DelegationTypeId = node.DelegationTypeId,
+        ChildArchiveId = node.ChildArchiveId,
+        IsMainChannel = node.IsMainChannel,
+    };
+
+    /// <summary>
+    /// 读档恢复句柄元数据（S6 分层读档）——扫描 agent 存档 modulesArray 中的句柄元数据条目，
+    /// 反序列化后经父 agent（toolSourceAgent）的 AT 归档管理器汇总到内存字典。
+    /// 无 AT/归档管理器或存档无句柄元数据条目时跳过。
+    /// </summary>
+    private static void RestoreHandleMetadata(JsonArray modulesArray, Agent? toolSourceAgent)
+    {
+        var archiveManager = toolSourceAgent?.AgentTask?.ArchiveManager;
+        if (archiveManager is null)
+            return;
+        archiveManager.Restore(ExtractHandleMetadata(modulesArray));
+    }
+
+    /// <summary>从 modulesArray 提取句柄元数据条目（S6 分层读档共享解析，主 agent 读档恢复 + 子 agent 分层恢复共用）。</summary>
+    private static IReadOnlyList<Handles.AgentArchiveMetadata> ExtractHandleMetadata(JsonArray modulesArray)
+    {
+        var result = new List<Handles.AgentArchiveMetadata>();
+        foreach (var item in modulesArray)
+        {
+            if (item is not JsonObject moduleObj)
+                continue;
+            if (moduleObj.GetNullableString("typeName") != HandleMetadataTypeName)
+                continue;
+            var data = moduleObj.GetObject("data");
+            if (data is null)
+                continue;
+            var metadataArr = data.GetArray("metadata");
+            if (metadataArr is null)
+                continue;
+            result.AddRange(ArchiveManager.DeserializeList(metadataArr));
+        }
+        return result;
+    }
+
     /// <summary>从 toolSourceAgent 注入 AiServiceManager + 从全局注册表全量拉取框架工具。</summary>
     private static void InjectRuntimeDependencies(Agent agent, Agent toolSourceAgent)
     {
@@ -576,155 +800,6 @@ public sealed class ArchiveSystem : SystemBase
 
         // 从全局注册表全量拉取框架级全局静态工具（不做白名单过滤，可见性由可见性机制检查）
         agent.ToolRegistry!.LoadFrameworkTools();
-    }
-
-    /// <summary>
-    /// 恢复流程状态（ADR 0027 静态方法）。
-    /// 遍历 AgentFlowModule.ArchivedBlockingLayers 分类恢复：
-    /// - 情况1（空闲，无 pending）：直接返回（不触发流程）。
-    /// - 情况2（工具执行中）：非委托工具 → ToolFunction.RestorePendingAsync（fire-and-forget）；
-    ///   委托工具 → RestoreDelegationAsync（读档子 Agent + 启动，fire-and-forget）。
-    /// 委托分支负责递归读档子 Agent（BuildAgentFromArchive 内部会再调 RestoreFlowState）。
-    /// 不启动 RunAsync（归调用方：顶层宿主 / 子由 RestoreDelegationAsync）。
-    /// 恢复编排为 fire-and-forget，同步执行确保所有恢复任务在返回前已启动。
-    /// </summary>
-    internal static void RestoreFlowState(Agent agent)
-    {
-        ArgumentNullException.ThrowIfNull(agent);
-
-        var blockingLayers = agent.AgentFlow?.ArchivedBlockingLayers;
-        if (blockingLayers is null || blockingLayers.Count == 0)
-        {
-            // 情况1（空闲）：无 pending 工具 → 不启动流程
-            return;
-        }
-
-        // 情况2（工具执行中）：遍历阻塞执行表分类恢复
-        // 委托 layer 的 IsAsync 查询表（按 LayerId 查 IsAsync）
-        var layerIsAsyncMap = new Dictionary<string, bool>();
-        foreach (var entry in blockingLayers)
-        {
-            layerIsAsyncMap[entry.LayerId] = entry.IsAsync;
-        }
-
-        foreach (var entry in blockingLayers)
-        {
-            // 恢复 layer 的 IsAsync 标记（layer 不存在则创建），确保 RestorePendingAsync 注册的 Handle
-            // 在完成时由 ToolExecutionSystem 按正确 IsAsync 投递/不投递 LayerCompleteSignal
-            agent.ToolRegistry?.SetLayerAsync(entry.LayerId, entry.IsAsync);
-
-            foreach (var toolCallId in entry.PendingToolCallIds)
-            {
-                // 从 ConversationModule 遍历 ParseResultEntry，找 ToolCallRecord.ToolCallId 匹配
-                var (call, ownerEntry) = FindToolCall(agent, toolCallId);
-                if (call is null || ownerEntry is null)
-                    continue; // 找不到记录，跳过
-
-                var toolFunction = agent.ToolRegistry?.GetToolFromAnyProvider(call.FunctionName);
-                if (toolFunction is null)
-                    continue; // 工具未注册，跳过
-
-                // ADR 0027：按 RestoreStrategy 分流
-                if (toolFunction.RestoreStrategy == RestoreStrategy.Delegation)
-                {
-                    // 委托分支：跳过 RestorePendingAsync，委托恢复在 RestorePendingDelegations 统一处理
-                    continue;
-                }
-
-                // Normal：fire-and-forget 调 RestorePendingAsync（重建 Handle 重新执行，信号由 ToolExecutionSystem 自动投递）
-                // H6 修复：观察 fire-and-forget Task 异常，防止未观察异常 + CancellationToken.None 导致恢复挂起
-                _ = ObserveRestoreAsync(toolFunction, call, ownerEntry, agent, entry.LayerId);
-            }
-        }
-
-        // 委托恢复：遍历 DelegationBackendModule，筛选 !HasReport && ChildArchiveId 非空 → 后端 RestoreAsync
-        foreach (var backendModule in agent.GetModules<DelegationBackendModule>())
-        {
-            if (backendModule.HasReport)
-                continue;
-
-            // SubAgent 后端：需 ChildArchiveId 非空才恢复
-            // InternalDelegation 后端：IsActive=true 即需恢复（无 ChildArchiveId）
-            if (backendModule is InternalDelegationBackendModule internalBackend)
-            {
-                if (!internalBackend.IsActive)
-                    continue;
-            }
-            else
-            {
-                if (string.IsNullOrEmpty(backendModule.ChildArchiveId))
-                    continue;
-            }
-
-            var restoreHandle = new DelegationHandle(
-                backendModule.DelegationId,
-                onAbort: () => backendModule.BackendSystem?.Abort(),
-                onArchive: () => backendModule.BackendSystem?.Archive());
-            backendModule.SetHandle(restoreHandle);
-
-            // fire-and-forget 恢复执行
-            _ = backendModule.BackendSystem?.RestoreAsync(restoreHandle)!;
-        }
-
-        // 旧路径兼容：遍历 ReportModule 恢复
-        RestorePendingDelegations(agent, layerIsAsyncMap);
-    }
-
-    /// <summary>
-    /// H6 修复：观察 fire-and-forget RestorePendingAsync 的异常。
-    /// 恢复失败时投递 FlowErrorEvent + LayerCompleteSignal，避免 layer 永不完成。
-    /// </summary>
-    private static async Task ObserveRestoreAsync(
-        Orange.Ams.Tools.ToolFunction toolFunction,
-        Orange.Ams.Context.Records.ToolCallRecord call,
-        Orange.Ams.Context.ParseResultEntry ownerEntry,
-        Agent agent,
-        string layerId,
-        CancellationToken ct = default)
-    {
-        try
-        {
-            await toolFunction.RestorePendingAsync(call, ownerEntry, agent, layerId, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(
-                $"[ArchiveSystem] RestorePendingAsync 异常: tool={call.FunctionName}, layer={layerId}: {ex.GetType().Name}: {ex.Message}");
-            agent.AgentFlow?.PostFlowEvent(new FlowErrorEvent(ex));
-            // 恢复失败时仍需投递 LayerCompleteSignal，否则 RunFlowSystem 永久等待
-            agent.AgentFlow?.PostSignal(new LayerCompleteSignal(layerId));
-        }
-    }
-
-    /// <summary>从 ConversationModule 遍历 ParseResultEntry，找 ToolCallRecord.ToolCallId 匹配的记录。</summary>
-    private static (Orange.Ams.Context.Records.ToolCallRecord? Call, Orange.Ams.Context.ParseResultEntry? OwnerEntry) FindToolCall(
-        Agent agent, string toolCallId)
-    {
-        foreach (var containerEntry in agent.Conversation!.Entries)
-        {
-            if (containerEntry is Orange.Ams.Context.ParseResultEntry parseEntry)
-            {
-                foreach (var (call, _) in parseEntry.GetToolRecords())
-                {
-                    if (call.ToolCallId == toolCallId)
-                        return (call, parseEntry);
-                }
-            }
-        }
-        return (null, null);
-    }
-
-    /// <summary>
-    /// 恢复 pending 委托：遍历 ReportModule（!HasReport && ChildArchiveId 非空），
-    /// 读档子 Agent（递归，子的 RestoreFlowState 自动执行）→ fire-and-forget 调 RestoreDelegationAsync。
-    /// </summary>
-    /// <summary>
-    /// 恢复 pending 委托——MIGRATION：旧路径（ReportModule + HandlerSystem）已废弃。
-    /// Pending 委托恢复由 SubAgentBackendSystem.RestoreAsync 自行接管。
-    /// </summary>
-    private static void RestorePendingDelegations(Agent agent, IReadOnlyDictionary<string, bool> layerIsAsyncMap)
-    {
-        // MIGRATION: 旧路径已死代码化。pending 委托恢复由后端 System 自行接管。
     }
 
     /// <summary>按 typeName 获取 Agent 上已注册的核心/框架模块实例。</summary>
@@ -781,25 +856,16 @@ public sealed class ArchiveSystem : SystemBase
             var definition = DelegationTypeRegistry.Get(delegationType)
                 ?? throw new InvalidOperationException($"委托类型 '{delegationType}' 未注册");
 
-            var parentHandler = oldDelegation.ParentDelegationHandler
-                ?? AgentRegistry.Get(oldDelegation.ParentAgentId)?.DelegationHandler;
-            if (parentHandler is null)
-                throw new InvalidOperationException("父委托管理模块不可用，无法唤醒");
-
             var newFormatted = DelegationFormatter.Format(definition, content);
-            newDelegation = new DelegationModule(parentHandler, delegationType, newFormatted, newLinkedCts);
+            newDelegation = new DelegationModule(
+                oldDelegation.DelegationId, delegationType, newFormatted, newLinkedCts, oldDelegation.ParentAgentId);
         }
         else // Inject
         {
-            var parentHandler = oldDelegation.ParentDelegationHandler
-                ?? AgentRegistry.Get(oldDelegation.ParentAgentId)?.DelegationHandler;
-            if (parentHandler is null)
-                throw new InvalidOperationException("父委托管理模块不可用，无法唤醒");
-
             // 保留原委托内容 + 新未取消 LinkedCts
             newDelegation = new DelegationModule(
-                parentHandler, oldDelegation.DelegationTypeId, oldDelegation.FormattedDelegation, newLinkedCts);
-            // 注入文本由 SubAgentBackendSystem.RestoreAsync 经 SubmitUserInput 注入首个信号驱动子 Agent，
+                oldDelegation.DelegationId, oldDelegation.DelegationTypeId, oldDelegation.FormattedDelegation, newLinkedCts, oldDelegation.ParentAgentId);
+            // 注入文本由委托后端服务 ReactivateAsync 经 SubmitUserInput 注入首个信号驱动子 Agent，
             // RunFlowSystem 会自动 AddUserInput 到对话历史——此处不再直接写 ConversationModule，避免重复。
         }
 
@@ -820,7 +886,7 @@ public sealed class ArchiveSystem : SystemBase
     /// </summary>
     /// <param name="archiveBaseDir">存档根目录（如 {workspaceRoot}/archives）。</param>
     /// <param name="archiveId">完整存档 ID（{agentId}#{version}）。</param>
-    /// <param name="relativePath">存档内相对路径（如 tkb/{mainAgentId}.db）。</param>
+    /// <param name="relativePath">存档内相对路径（如附件文件路径）。</param>
     /// <param name="sourcePath">源文件路径。</param>
     public static void SaveBinaryAttachment(string archiveBaseDir, string archiveId, string relativePath, string sourcePath)
     {

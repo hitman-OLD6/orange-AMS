@@ -13,6 +13,20 @@ public sealed class ContextContainer
         _sections = sections;
     }
 
+    /// <summary>
+    /// 按 section 顺序导出分段结构（section 名 → 条目列表），供诊断 dump 等只读场景使用。
+    /// </summary>
+    public IReadOnlyList<KeyValuePair<string, IReadOnlyList<ContainerEntry>>> Sections
+    {
+        get
+        {
+            var result = new List<KeyValuePair<string, IReadOnlyList<ContainerEntry>>>(_sections.Count);
+            foreach (var (section, entries) in _sections)
+                result.Add(new KeyValuePair<string, IReadOnlyList<ContainerEntry>>(section, entries.AsReadOnly()));
+            return result;
+        }
+    }
+
     /// <summary>按 section 顺序提取所有条目的 Message 列表。</summary>
     public IReadOnlyList<Message> ToMessages()
     {

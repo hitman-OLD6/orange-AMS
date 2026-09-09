@@ -137,7 +137,7 @@ public class DelegationToolsTests : IDisposable
     }
 
     [Fact]
-    public async Task SubmitDelegation_InvalidJson()
+    public void SubmitDelegation_InvalidJson()
     {
         DelegationTypeRegistry.Register(CodeAnalysisDelegation.Definition);
         RoleDefinitionRegistry.Register(CodeAnalyzerRole.Definition);
@@ -150,14 +150,14 @@ public class DelegationToolsTests : IDisposable
         };
         var context = new ToolCallContext("call-5", args, agent);
 
-        var result = await DelegationTools.SubmitDelegation("CodeAnalysis", "not-valid-json", false, null, context, CancellationToken.None);
+        var result = DelegationTools.SubmitDelegation("CodeAnalysis", "not-valid-json", null, false, null, null, null, context);
 
         Assert.Equal(ToolResultStatus.Error, result.Status);
         Assert.Contains("JSON", result.ErrorMessage!);
     }
 
     [Fact]
-    public async Task SubmitDelegation_InaccessibleType()
+    public void SubmitDelegation_InaccessibleType()
     {
         DelegationTypeRegistry.Register(CodeAnalysisDelegation.Definition);
 
@@ -169,7 +169,7 @@ public class DelegationToolsTests : IDisposable
         };
         var context = new ToolCallContext("call-6", args, agent);
 
-        var result = await DelegationTools.SubmitDelegation("CodeAnalysis", "{\"goal\":\"test\"}", false, null, context, CancellationToken.None);
+        var result = DelegationTools.SubmitDelegation("CodeAnalysis", "{\"goal\":\"test\"}", null, false, null, null, null, context);
 
         Assert.Equal(ToolResultStatus.Error, result.Status);
     }
@@ -184,20 +184,20 @@ public class DelegationToolsTests : IDisposable
         };
         var context = new ToolCallContext("call-7", args, agent);
 
-        var result = await DelegationTools.SubmitReport("Success", "{\"status\":\"success\",\"summary\":\"done\"}", context);
+        var result = await DelegationTools.SubmitReport("Success", "{\"status\":\"success\",\"summary\":\"done\"}", null, context);
 
         Assert.Equal(ToolResultStatus.Error, result.Status);
         Assert.Contains("无活跃委托", result.ErrorMessage!);
     }
 
     [Fact]
-    public async Task SubmitReport_InvalidStatus()
+    public async Task SubmitReport_有DelegationModule_写自己并返回Success()
     {
         // 创建有 DelegationModule 的 Agent
         var agent = CreateAgentWithoutDelegation();
         var linkedCts = new CancellationTokenSource();
         var tempAgent = TestAgentFactory.Create();
-        var delegationModule = new DelegationModule(tempAgent.DelegationHandler!, "TestDelegation", "委托内容", linkedCts);
+        var delegationModule = new DelegationModule("test-del", "TestDelegation", "委托内容", linkedCts, tempAgent.Id);
         delegationModule.Register(agent);
 
         var args = new Dictionary<string, object?>
@@ -206,11 +206,12 @@ public class DelegationToolsTests : IDisposable
         };
         var context = new ToolCallContext("call-8", args, agent);
 
-        var result = await DelegationTools.SubmitReport("Unknown", "{\"status\":\"unknown_status\",\"summary\":\"done\"}", context);
+        var result = await DelegationTools.SubmitReport("Unknown", "{\"status\":\"unknown_status\",\"summary\":\"done\"}", null, context);
 
-        Assert.Equal(ToolResultStatus.Error, result.Status);
-        // SubmitReport 中无 ParentDelegationHandler 对应条目时返回 "未找到对应委托后端模块"
-        Assert.Contains("未找到对应委托后端模块", result.ErrorMessage!);
+        // 服务化后（Q9 裁定 a）：SubmitReport 写自己的 DelegationModule，不再校验汇报类型合法性
+        Assert.Equal(ToolResultStatus.Success, result.Status);
+        Assert.True(delegationModule.HasReport);
+        Assert.Equal("Unknown", delegationModule.ReportTypeId);
 
         linkedCts.Dispose();
     }

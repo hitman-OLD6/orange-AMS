@@ -9,12 +9,12 @@ namespace Orange.Ams;
 
 /// <summary>
 /// 内部委托上下文模块--被委托侧数据容器（普通模块）。
-/// 持格式化委托内容 + 后端模块引用（运行时对象）。贡献 goal section（委托内容 + 汇报要求）+ SubmitReport 工具可见性。
+/// 持格式化委托内容 + 后端模块引用（运行时对象）。贡献 goal section（委托内容 + 汇报要求）。
 /// 与 DelegationModule 对称（DelegationModule 用于子 Agent 场景，本模块用于同 Agent 内 role 切换场景）。
 /// 后端模块引用为运行时对象不存档，读档时由 InternalDelegationBackendSystem.RestoreAsync 经 _storedDelegationId 重建。
 /// </summary>
 [ContextContributor(120)]
-public sealed class InternalDelegationContextModule : ModuleBase, IContextContributor, IToolVisibilityContributor
+public sealed class InternalDelegationContextModule : ModuleBase, IContextContributor
 {
     /// <summary>格式化后的委托任务描述。</summary>
     public string FormattedDelegation { get; private set; }
@@ -65,7 +65,7 @@ public sealed class InternalDelegationContextModule : ModuleBase, IContextContri
         sb.Append(FormattedDelegation);
         sb.AppendLine();
         sb.AppendLine("## 汇报要求");
-        sb.AppendLine("任务完成后必须调用 ams_SubmitReport 工具提交汇报。参数说明：");
+        sb.AppendLine("任务完成后必须调用 delegation_SubmitReport 工具提交汇报。参数说明：");
         sb.AppendLine("- reportTypeId：汇报结果分类，**必须如实反映任务完成状态**。");
         sb.AppendLine("  任务成功完成 -> 选对应的成功汇报类型；执行失败 -> 选 Failure；不可行 -> 选 Impossible；能力不足 -> 选 CapabilityGap。");
         sb.AppendLine("- reportJson：按汇报 Schema 填写的详细 JSON。");
@@ -100,11 +100,7 @@ public sealed class InternalDelegationContextModule : ModuleBase, IContextContri
         return operations;
     }
 
-    /// <summary>贡献工具可见性：被委托 role 可见 SubmitReport（提交汇报工具）。</summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        return new[] { "ams_SubmitReport" };
-    }
+
 
     // ═══════════════════════════════════════════
     //  存档/读档--持久化 _storedDelegationId + DelegationTypeId + FormattedDelegation

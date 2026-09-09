@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+using Orange.Ams.AiService;
+using Orange.Ams.Handles;
 using Orange.Ams.Skills;
 using Orange.Ams.Tools;
 using Orange.Ams.Tools.BuiltIn;
@@ -13,15 +15,23 @@ namespace Orange.Ams.Tests;
 /// Skill 直接加载工具测试——ReadSkill 扩展：读取 skills 目录内辅助文件（reference.md / 脚本等），
 /// 一次性注入 SkillModule；防路径穿越拒绝；CloseSkill 可关闭辅助文件窗口。
 /// </summary>
+[Collection("ams-tests")]
 public class SkillToolsTests
 {
+    private readonly TestTempDirFixture _fixture;
+
+    public SkillToolsTests(TestTempDirFixture fixture)
+    {
+        _fixture = fixture;
+    }
+
     [Fact]
     public async Task ReadSkill_辅助文件_注入SkillModule()
     {
         var root = NewRoot();
         try
         {
-            var agent = TestAgentFactory.CreateWithWorkspaceRoot(root);
+            var agent = CreateAgentWithFileWindow(root);
             var context = NewContext(agent);
             var dir = Path.Combine(root, ".ams", "skills", "git-workflow");
             Directory.CreateDirectory(dir);
@@ -31,7 +41,7 @@ public class SkillToolsTests
             Assert.Contains("\"success\":true", Serialize(result));
 
             var module = agent.GetModules<SkillModule>().First(m => m.SkillId == "git-workflow/reference");
-            Assert.Contains("辅助文档正文内容", module.FormattedContent);
+            Assert.Contains("辅助文档正文内容", module.CachedContent);
             Assert.Contains("git-workflow/reference.md", module.SkillName);
         }
         finally
@@ -46,7 +56,7 @@ public class SkillToolsTests
         var root = NewRoot();
         try
         {
-            var agent = TestAgentFactory.CreateWithWorkspaceRoot(root);
+            var agent = CreateAgentWithFileWindow(root);
             var context = NewContext(agent);
             var dir = Path.Combine(root, ".ams", "skills", "git-workflow", "scripts");
             Directory.CreateDirectory(dir);
@@ -56,7 +66,7 @@ public class SkillToolsTests
             Assert.Contains("\"success\":true", Serialize(result));
 
             var module = agent.GetModules<SkillModule>().First(m => m.SkillId == "git-workflow/scripts/verify.py");
-            Assert.Contains("print('verify')", module.FormattedContent);
+            Assert.Contains("print('verify')", module.CachedContent);
         }
         finally
         {
@@ -70,7 +80,7 @@ public class SkillToolsTests
         var root = NewRoot();
         try
         {
-            var agent = TestAgentFactory.CreateWithWorkspaceRoot(root);
+            var agent = CreateAgentWithFileWindow(root);
             var context = NewContext(agent);
             var skillsDir = Path.Combine(root, ".ams", "skills");
             Directory.CreateDirectory(skillsDir);
@@ -80,7 +90,7 @@ public class SkillToolsTests
             Assert.Contains("\"success\":true", Serialize(result));
 
             var module = agent.GetModules<SkillModule>().First(m => m.SkillId == "standalone");
-            Assert.Contains("独立正文", module.FormattedContent);
+            Assert.Contains("独立正文", module.CachedContent);
         }
         finally
         {
@@ -115,7 +125,7 @@ public class SkillToolsTests
         var root = NewRoot();
         try
         {
-            var agent = TestAgentFactory.CreateWithWorkspaceRoot(root);
+            var agent = CreateAgentWithFileWindow(root);
             var context = NewContext(agent);
             var dir = Path.Combine(root, ".ams", "skills", "git-workflow");
             Directory.CreateDirectory(dir);
@@ -136,12 +146,12 @@ public class SkillToolsTests
 
     // ── 辅助 ──
 
-    private static string NewRoot()
-        => Path.Combine(Path.GetTempPath(), "ams_skilltools_test_" + Guid.NewGuid().ToString("N"));
+    private string NewRoot()
+        => _fixture.CreateTempDir("ams-skilltools");
 
     private static void DeleteRoot(string root)
     {
-        try { Directory.Delete(root, true); } catch { }
+        // 临时目录由 TestTempDirFixture 集合结束统一清理
     }
 
     private static ToolCallContext NewContext(Agent agent)
@@ -149,4 +159,37 @@ public class SkillToolsTests
 
     private static string Serialize(object result)
         => JsonSerializer.Serialize(result);
+
+    /// <summary>
+    /// 创建 enableFileWindow=true 的 Agent 并冻结 bool（ADR 0042 窗口模式）。
+    /// 本测试类验证窗口模式（SkillModule 注入）行为；直接返回模式由 SkillReadDiversionTests 覆盖。
+    /// </summary>
+    private static Agent CreateAgentWithFileWindow(string workspaceRoot)
+    {
+        var manager = new AiServiceManager();
+        var conversation = new ConversationModule();
+        var contextManager = new ContextManagerModule();
+        var config = new ConfigModule();
+        var cfg = new TestConfigBase("ConfigModule");
+        cfg.SetValue("workspaceRoot", workspaceRoot);
+        cfg.SetValue("enableFileWindow", true);
+        config.SetAgentOverride("ConfigModule", cfg);
+
+        var options = new AgentOptions(
+            config,
+            RoleModule.CreateFrom(GeneralBusinessRole.Definition),
+            new InstructionModule(),
+            contextManager,
+            conversation,
+            new AiServiceModule(manager),
+            new ToolRegistryModule(),
+            new DelegationHandlerModule(),
+            new ArchiveModule(TestAgentFactory.TestStore),
+            new AgentFlowModule());
+
+        var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent);
+        _ = agent.ToolRegistry!.RegistrySystem!.GetVisibleTools(); // 触发惰性冻结（bool=true，窗口模式）
+        return agent;
+    }
 }

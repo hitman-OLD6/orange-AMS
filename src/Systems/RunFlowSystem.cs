@@ -2,18 +2,16 @@ namespace Orange.Ams.Systems;
 
 using Orange.Ams.AiService;
 using Orange.Ams.Context;
-using Orange.Ams.Tools;
+using Orange.Ams.Steps;
 
 /// <summary>
-/// 流程编排机制 - 附着在 AgentFlowModule 上，作为 agent 核心流程的最终调用入口。
-/// 编排五步流程：构建上下文 -> 发送请求 -> 接收回复 -> 解析回复 -> 控制权交换。
-/// ADR 0026：阻塞默认 - 有工具调用 return 等待 LayerCompleteSignal；无工具调用 + 无未完成阻塞 layer -> FlowIdle。
-/// _flowState 去重：FlowState 枚举 Drive 状态转换。
-/// 请求级 CT（IRequestCancellationTokenContributor）：每轮 LLM 请求前读取，与委托级 ct 组合为 linkedCt。
-///   请求级 CT 取消（软取消）-> 不发 FlowErrorEvent，只发 FlowIdleEvent，子 Agent 继续 await foreach。
-///   委托级 CT 取消（硬终止）-> 传播异常，RunAsync 退出。
-///   DelegationForceAbortException -> rethrow，传播到 DelegationHandlerSystem 返回 Error。
+/// 步骤执行者--有状态无逻辑的流程推进机制（步骤机模型，QI2a 裁定原地重写，保留类型名与构造签名）。
+/// 维护步骤配置表（id->步骤）+ 当前步骤引用，按 StepResult.NextStepId 推进流程。
+/// 逻辑在步骤，执行者只做编排与状态持有（见 src/Systems/CONTEXT.md「步骤执行者」）。
+/// 一次 RunAsync 阻塞到 Destroy（QI7a）：空闲态 = 当前步骤停在 WaitInputStep 挂起。
+/// FlowIdleEvent 由执行者在"推进目标为 WaitInput/Terminated"时投递（QI7a）。
 /// </summary>
+#pragma warning disable CS9113 // QI2a：保留构造签名（强类型 System 引用）；步骤机下步骤经 Owner 访问模块 System，这些参数 P2 暂不读取，P6 信号清理阶段移除。
 public sealed class RunFlowSystem(
     AgentFlowModule host,
     Agent owner,
@@ -23,226 +21,210 @@ public sealed class RunFlowSystem(
     ReplyParseSystem replyParse,
     RoleSwitchSystem roleSwitch) : SystemBase(host, owner)
 {
-    /// <summary>当前流程状态——取代原 _isFlowIdle bool。</summary>
-    private FlowState _flowState = FlowState.Idle;
+#pragma warning restore CS9113
+    private IStep? _currentStep;
+    private readonly Dictionary<string, IStep> _steps = new();
 
-    /// <summary>委托子 agent 空回复重试计数器（防无限循环）。</summary>
-    private int _idleRetryCount;
+    /// <summary>步骤级 CTS（链接流程级）——暂停门户经 <see cref="CancelStep"/> 单独取消当前步骤 await（I5-a）。</summary>
+    private CancellationTokenSource? _stepCts;
 
-    /// <summary>最大空回复静默重试次数。</summary>
-    private const int MaxIdleRetries = 1;
+    /// <summary>错误重试计数（阶段6，QI36b=a：DelegationFlowMonitor 错误退避重试收编）。成功推进一步即复位。</summary>
+    private int _errorRetryCount;
 
-    /// <summary>grill 临时 agent（临时父/验收者）无工具调用强制重试计数器（D2，ADR 0038）。</summary>
-    private int _grillTempRetryCount;
+    private const int MaxErrorRetries = 3;
 
-    /// <summary>grill 临时 agent 最大强制重试次数，超限后 FlowIdle 交监控 nag 兜底。</summary>
-    private const int MaxGrillTempRetries = 2;
+    /// <summary>当前步骤（供门户方法/步骤判定查询）。</summary>
+    internal IStep? CurrentStep => _currentStep;
 
-    /// <summary>供外部查询当前流程状态。</summary>
-    internal FlowState FlowState => _flowState;
+    /// <summary>是否空闲（当前步骤为 null 或 WaitInputStep 挂起）。供 GrillBackendSystem 等查询（QI10c=a）。</summary>
+    internal bool IsFlowIdle => _currentStep is null or WaitInputStep;
 
-    /// <summary>供外部（AgentFlowModule、桥接层）查询当前是否空闲，避免将 UserInputSignal 投递到忙状态的 agent。</summary>
-    internal bool IsFlowIdle => _flowState == FlowState.Idle;
+    /// <summary>注册步骤配置（CreateSystems 时由 AgentFlowModule 调用）。</summary>
+    internal void RegisterStep(string id, IStep step) => _steps[id] = step;
 
-    /// <summary>
-    /// 主循环：await foreach 读取信号 -> 执行流程迭代 -> 回到等待。
-    /// 由 DebugSystem 或未来外部桥接机制显式调用，阻塞运行直到 ct 取消或 Channel 关闭。
-    /// </summary>
+    /// <summary>注入初始步骤（读档恢复编排在 RunAsync 前调用，I8-a）。WaitInput 时冲洗启动窗口暂存。</summary>
+    internal void SetInitialStep(string stepId)
+    {
+        _currentStep = Resolve(stepId);
+        if (_currentStep is WaitInputStep)
+            host.FlushPendingInputs();
+    }
+
+    /// <summary>注入初始步骤对象（PausedStep 动态实例用，非注册步骤）。</summary>
+    internal void SetInitialStep(IStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        _currentStep = step;
+    }
+
+    /// <summary>触发步骤级 CTS 取消（暂停门户用，唤醒当前步骤 await）。</summary>
+    internal void CancelStep() => _stepCts?.Cancel();
+
+    /// <summary>反查步骤 Id（暂停挂起区/归档步骤位置用）。未注册/空返回 null。</summary>
+    internal string? GetStepId(IStep? step)
+    {
+        if (step is null)
+            return null;
+        foreach (var (id, s) in _steps)
+            if (ReferenceEquals(s, step))
+                return id;
+        return null;
+    }
+
+    /// <summary>步骤推进循环--初始步骤 WaitInput（显式空闲态挂起），循环推进直到 Destroy（QI7a）。</summary>
     public async Task RunAsync(CancellationToken ct)
     {
         if (Owner.IsDestroyed)
             throw new ObjectDisposedException(nameof(Agent));
-        try
-        {
-            await foreach (var signal in host.Reader.ReadAllAsync(ct))
-            {
-                await ExecuteFlowIterationAsync(signal, ct).ConfigureAwait(false);
-            }
-        }
-        finally
-        {
-            // R1: 所有退出路径（Cancel/异常/正常完成）都归位 Idle，
-            // 防止 UI 懒拉取到残留的 Running/WaitingLayer 状态
-            _flowState = FlowState.Idle;
-        }
-    }
 
-    /// <summary>执行一次流程迭代（五步流程 + 阻塞默认控制权交换 + FlowEvent 通知，ADR 0026）。</summary>
-    private async Task ExecuteFlowIterationAsync(FlowSignal signal, CancellationToken ct)
-    {
-        // LayerCompleteSignal：检查 FlowState 去重（ADR 0026）
-        if (signal is LayerCompleteSignal)
+        // 初始步骤：默认 WaitInput；读档恢复编排可经 SetInitialStep 预先注入（I8-a）
+        if (_currentStep is null)
+            _currentStep = _steps[StepIds.WaitInput];
+        host.FlushPendingInputs(); // 消费启动窗口暂存的输入/重试（门户在 RunAsync 前接收的）
+
+        while (_currentStep is not null && !ct.IsCancellationRequested)
         {
-            if (_flowState == FlowState.Idle)
-                return; // 陈旧信号 - 流程已空闲，忽略
-            // flowState != FlowState.Idle -> 进入 while 循环（fall through）
-        }
-        else if (signal is LayerIdleSignal)
-        {
-            // 异步层完成：不触发 LLM 请求，仅回到 IDLE（若无阻塞层 pending）
-            if (_flowState == FlowState.Idle)
-                return; // 已空闲，忽略
-            if (!Owner.ToolRegistry!.HasPendingBlockingLayer())
-            {
-                host.PostFlowEvent(FlowIdleEvent.Instance);
-                _flowState = FlowState.Idle;
-            }
-            return;
-        }
-        else if (signal is UserInputSignal userInput)
-        {
-            // 防卫：agent 繁忙时拒绝新用户输入。
-            // 注意：不在此处发 FlowErrorEvent，因为 DelegationFlowMonitor 会将 FlowErrorEvent 误解为
-            // 子 agent 的 API 请求失败，触发错误重试逻辑导致委托快速失败
-            if (_flowState != FlowState.Idle)
-                return;
-            // 步骤 0：添加用户输入到对话历史 + 重置空闲标志
-            Owner.Conversation!.AddUserInput(userInput.Content);
-            _flowState = FlowState.Running;
-        }
-        else if (signal is RetryRequestSignal)
-        {
-            // 静默重试：Idle 时接受并进入 while 循环（不调 AddUserInput），非 Idle 时忽略（陈旧信号）
-            if (_flowState != FlowState.Idle)
-                return;
-            _flowState = FlowState.Running;
-            // fall through 到 while 循环
-        }
-        else if (signal is RoleSwitchSignal roleSwitchSignal)
-        {
-            // Role 切换：查找 RoleDefinition -> ApplyRole 换数据 -> ConfigSystem.Remerge
-            // 不 fall through 到 while 循环--RoleSwitchSignal 总是在工具执行期间投递，
-            // 后续的 LayerCompleteSignal 会自然驱动 while 循环，避免双重 API 请求。
+            // 步骤级 CTS（链接流程级）：暂停门户经 CancelStep 单独取消当前步骤 await（I5-a）
+            _stepCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {
-                roleSwitch.SwitchRole(roleSwitchSignal.TargetRoleId);
-                _flowState = FlowState.Running;
-                return; // 回到 await foreach，等待 LayerCompleteSignal 驱动
-            }
-            catch (Exception ex)
-            {
-                host.PostFlowEvent(new FlowErrorEvent(ex));
-                host.PostFlowEvent(FlowIdleEvent.Instance);
-                _flowState = FlowState.Idle;
-                return;
-            }
-        }
+                // 捕获 RunAsync 任务（prestop 等待当前步骤自然完成用，阶段 4 G1）
+                var task = _currentStep.RunAsync(_stepCts.Token);
+                if (_currentStep is Step step)
+                    step.CaptureRun(task);
+                var result = await task.ConfigureAwait(false);
+                _errorRetryCount = 0; // 成功完成一步即复位错误重试计数（阶段6：连续请求错误计数）
 
-        // 自驱动循环（ADR 0026：阻塞默认 - 有工具调用 return 等待 LayerCompleteSignal）
-        _flowState = FlowState.Running;
-        while (true)
-        {
-            try
-            {
-                // 步骤 1：构建上下文
-                var aiRequest = contextBuild.Execute();
-
-                // 步骤 2a：构造 AiRequestContext
-                var ctx = selection.BuildContext(aiRequest);
-
-                // 步骤 2b：读取请求级 CT（每轮读取最新值），与委托级 ct 组合为 linkedCt
-                // H3 修复：使用 CreateLinkedTokenSource 合并所有 contributor 的 CT
-                // 原代码循环覆盖 requestCt，只有最后一个 contributor 的 Token 生效
-                var requestCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var hasRequestCt = false;
-                CancellationTokenSource? previousCts = null;
-                foreach (var contributor in Owner.AllModules.OfType<IRequestCancellationTokenContributor>())
+                // 阶段 4 G2：正常推进前停止待定检查——prestop 等当前步骤自然完成后的停驻拦截（不 Resolve、不推进）
+                if (host.StopPending)
                 {
-                    if (contributor.RequestCancellationToken.CanBeCanceled)
-                    {
-                        previousCts = requestCts;
-                        requestCts = CancellationTokenSource.CreateLinkedTokenSource(
-                            requestCts.Token, contributor.RequestCancellationToken);
-                        previousCts.Dispose(); // B2 修复：释放旧 CTS 避免资源泄漏
-                        hasRequestCt = true;
-                    }
-                }
-                using var linkedCts = requestCts;
-                if (!hasRequestCt)
-                    linkedCts.CancelAfter(Owner.Config!.DefaultRequestTimeout);
-
-                // 步骤 2c：发送请求 + 步骤 3：接收回复
-                var aiResponse = await request.ExecuteAsync(ctx, aiRequest, linkedCts.Token).ConfigureAwait(false);
-
-                // 步骤 4：解析回复
-                var parseResult = await replyParse.ParseAsync(aiResponse, ct).ConfigureAwait(false);
-
-                // 发送回复就绪事件（每轮回复解析完成后发出）
-                host.PostFlowEvent(new ReplyReadyEvent(parseResult.Entry));
-
-                // 步骤 5：控制权交换（阻塞默认，ADR 0026）
-                if (!parseResult.HasToolCalls)
-                {
-                    // 无工具调用 -> 检查是否有未完成阻塞 layer
-                    if (Owner.ToolRegistry!.HasPendingBlockingLayer())
-                    {
-                        // 有未完成阻塞 layer -> 等待 LayerCompleteSignal（不 FlowIdle）
-                        _flowState = FlowState.WaitingLayer;
-                        return; // 退出循环，回到 await foreach
-                    }
-                    // 无未完成阻塞 layer -> 检查是否为委托子 agent 空回复（静默重试）
-                    if (Owner.GetModule<DelegationModule>() is not null && _idleRetryCount < MaxIdleRetries)
-                    {
-                        _idleRetryCount++;
-                        // 静默重试：不注入文本到对话历史，直接 continue 重新请求 LLM
-                        continue;
-                    }
-                    // 无未完成阻塞 layer -> grill 临时 agent（临时父/验收者）无工具回复：强制重试（D2）
-                    var isGrillTempAgent = Owner.GetModule<GrillAnswererModule>() is not null
-                        || Owner.GetModule<GrillReviewerModule>() is not null;
-                    if (isGrillTempAgent && _grillTempRetryCount < MaxGrillTempRetries)
-                    {
-                        _grillTempRetryCount++;
-                        Owner.Conversation!.AddUserInput(
-                            "本轮回复未包含工具调用。你的每轮回复必须包含工具调用：" +
-                            "临时父须编辑需求文档后调用 AnswerComplete；验收者通过时先调 GetDelegationSchema 再调 AcceptAndReport，驳回时调 RejectWithFeedback。");
-                        continue; // 强制重试，重新请求 LLM
-                    }
-                    // 重试耗尽或非 grill 临时 agent -> 流程空闲
-                    _idleRetryCount = 0;
-                    _grillTempRetryCount = 0;
-                    host.PostFlowEvent(FlowIdleEvent.Instance);
-                    _flowState = FlowState.Idle;
-                    return; // 退出循环，回到 await foreach
+                    host.ClearStopPending();
+                    EnterIdle();
+                    continue;
                 }
 
-                // 有工具调用 -> 重置空回复计数器 + 等待 LayerCompleteSignal
-                _idleRetryCount = 0;
-                _grillTempRetryCount = 0;
-                _flowState = FlowState.WaitingLayer;
-                return; // 退出循环，回到 await foreach
-            }
-            catch (DelegationForceAbortException)
-            {
-                // 强制终止 - 不吞没，传播到 RunAsync -> DelegationHandlerSystem catch (Exception) 返回 Error
-                throw;
+                if (result.Terminated)
+                {
+                    host.PostFlowEvent(FlowIdleEvent.Instance); // 流程级：执行者投 Idle（终止）
+                    _currentStep = null;
+                    break;
+                }
+
+                // QI7a：推进目标为挂起步骤 WaitInput（显式空闲态）时，本轮流程结束，投 Idle 后停驻挂起
+                if (result.NextStepId == StepIds.WaitInput)
+                {
+                    EnterIdle();
+                }
+                else
+                {
+                    _currentStep = Resolve(result.NextStepId);
+                }
+
+                // QI21=a：推进到 WaitInputStep 后，冲洗忙碌期间暂存的系统注入（grill 提问/审查请求/nag）
+                if (_currentStep is WaitInputStep)
+                    host.FlushPendingSystemInput();
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // 委托级/整体 CT 取消（硬终止）——预期行为，静默传播让 RunAsync 退出。
-                // 不发送 FlowErrorEvent：取消是正常中止而非错误，避免 UI 误报
-                // "TaskCanceledException: A task was canceled."。调用方（委托后端/桥接层）
-                // 既有 catch (OperationCanceledException) 将取消映射为对应汇报（R1/R3）。
+                // 委托级/整体 CT 取消（硬终止）--传播让 AgentFlowModule.RunAsync 退出
+                // R15 阶段4补充：收敛当前步骤，使 IsFlowIdle 返回 true（UI 不再显示"运行中"）
+                _currentStep = null;
                 throw;
             }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (host.PausePending)
             {
-                // 请求级 CT 取消（软取消）- 发 FlowErrorEvent 便于诊断 + FlowIdleEvent 回到 await foreach
+                // 暂停（I5-a）：旧步骤 await 受控退出，转 PausedStep（编辑安全窗口）
+                var suspendedId = host.SuspendedStepId ?? GetStepId(_currentStep) ?? StepIds.WaitInput;
+                host.ClearPausePending();
+                _currentStep = new PausedStep(Owner, suspendedId);
+                host.PostFlowEvent(FlowPausedEvent.Instance);
+            }
+            catch (OperationCanceledException) when (host.StopPending)
+            {
+                // 停止（阶段 4 G2）：stop 的取消路径——清标志 + 回 WaitInput + 投 Idle
+                // （不发 FlowErrorEvent，区别于请求超时的软取消）
+                host.ClearStopPending();
+                EnterIdle();
+            }
+            catch (OperationCanceledException)
+            {
+                // 请求级 CT 软取消——发 FlowErrorEvent + 错误重试（阶段6：委托子 agent 退避重试，非委托回空闲挂起）
                 host.PostFlowEvent(new FlowErrorEvent(
                     new TimeoutException("LLM 请求超时（请求级 CT 触发）")));
-                host.PostFlowEvent(FlowIdleEvent.Instance);
-                _flowState = FlowState.Idle;
-                return; // 退出循环，回到 await foreach
+                await HandleFlowErrorAsync().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                // 异常经 Dataflow 传递：发错误事件 + 空闲事件
-                System.Diagnostics.Debug.WriteLine($"[RunFlowSystem] Agent '{Owner.Id:N}' Role='{Owner.Role?.RoleId}' 异常退出while循环:\n{ex}");
+                // 异常经 Dataflow 传递：发错误事件 + 错误重试（阶段6：委托子 agent 退避重试，非委托回空闲挂起）
+                System.Diagnostics.Debug.WriteLine($"[RunFlowSystem] Agent '{Owner.Id:N}' 异常退出步骤循环:\n{ex}");
                 host.PostFlowEvent(new FlowErrorEvent(ex));
-                host.PostFlowEvent(FlowIdleEvent.Instance);
-                _flowState = FlowState.Idle;
-                return; // 退出循环，回到 await foreach 挂起
+                await HandleFlowErrorAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _stepCts?.Dispose();
+                _stepCts = null;
             }
         }
+
+        // R15 阶段4补充：循环退出（Terminated 或 ct 在循环边界取消）后收敛当前步骤，
+        // 使 IsFlowIdle 返回 true。Terminated 路径已置 null，此处兜底覆盖"ct 循环边界取消退出"的极窄窗口。
+        _currentStep = null;
     }
+
+    /// <summary>
+    /// 进入空闲（阶段 4 G3）：回 WaitInput + 投 Idle；主 agent 触发空闲自动归档（经 Owner 归档 System 调 Archive(AutoSave) + 滚动清理）。
+    /// 供正常推进/停止待定/软取消/异常四分支复用（Q19：正常结束、用户中断、错误退出三来源均触发）。
+    /// </summary>
+    private void EnterIdle()
+    {
+        _currentStep = _steps[StepIds.WaitInput];
+        host.PostFlowEvent(FlowIdleEvent.Instance);
+        if (Owner.IsMainAgent)
+            host.TriggerAutoSaveArchive();
+    }
+
+    /// <summary>
+    /// 错误重试（阶段6，QI36b=a：DelegationFlowMonitor 错误退避重试收编）。
+    /// 委托子 agent：退避 2s/4s/8s 后静默重试，达 3 次写 Failure 汇报 + 终止；
+    /// 非委托 agent：回空闲挂起继续等下一输入（保持原行为）。
+    /// </summary>
+    private async Task HandleFlowErrorAsync()
+    {
+        if (Owner.GetModule<DelegationModule>() is not { } delegation)
+        {
+            EnterIdle();
+            return;
+        }
+
+        _errorRetryCount++;
+        if (_errorRetryCount >= MaxErrorRetries)
+        {
+            // 错误重试耗尽：写 Failure 汇报 + 终止（流程经 HasReport 自然收敛，不 ct 取消，Q33=a）
+            delegation.WriteReport("Failure",
+                """{"error":"委托执行失败","summary":"子 agent 连续请求失败超过阈值"}""");
+            host.PostFlowEvent(FlowIdleEvent.Instance);
+            _currentStep = null;
+            return;
+        }
+
+        // 退避重试（2s/4s/8s）
+        var backoff = _errorRetryCount switch
+        {
+            1 => TimeSpan.FromSeconds(2),
+            2 => TimeSpan.FromSeconds(4),
+            _ => TimeSpan.FromSeconds(8),
+        };
+        EnterIdle();
+        await Task.Delay(backoff).ConfigureAwait(false);
+        // 置重试暂存标志（而非 RequestRetry）——EnterIdle 后 WaitInputStep 尚未重新进入 RunAsync，
+        // 此时 CurrentStep 已是 WaitInputStep 但 _retryTcs 未重建，RequestRetry 的 TryAcceptRetry 会命中
+        // 旧 TCS 并在下一轮 RunAsync 重建时丢失，导致流程永久挂起在 WaitInputStep（卡死在第一次请求前）。
+        host.SetPendingRetry(); // 静默重试（回 BuildContext，不写历史）
+    }
+
+    private IStep Resolve(string? id)
+        => id is null ? throw new InvalidOperationException("NextStepId 为空但未 Terminated")
+            : _steps.TryGetValue(id, out var s) ? s
+            : throw new InvalidOperationException("未注册的步骤 id: " + id);
 }

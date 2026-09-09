@@ -1,6 +1,7 @@
 using System.Text;
 
 using Orange.Ams.Context;
+using Orange.Ams.Editing;
 using Orange.Ams.Serialization;
 
 namespace Orange.Ams;
@@ -10,9 +11,10 @@ namespace Orange.Ams;
 /// 持有计划全文 PlanText，经 Build() 注入到上下文 "plan" section。
 /// 由 UpdatePlan 工具写入，计划全文存在模块内不依赖工作区文件系统。
 /// 末尾注入保护上下文缓存命中率。
+/// 实现 IExternallyEditable：计划全文可被外部编辑（面向用户）。
 /// </summary>
 [ContextContributor(250)]
-public sealed class PlanDocumentModule : ModuleBase, IContextContributor
+public sealed class PlanDocumentModule : ModuleBase, IContextContributor, IExternallyEditable
 {
     /// <summary>计划文本（默认空字符串）。</summary>
     public string PlanText { get; private set; } = "";
@@ -66,5 +68,22 @@ public sealed class PlanDocumentModule : ModuleBase, IContextContributor
     protected override void ReadArchive(ArchiveReader reader)
     {
         PlanText = reader.ReadString("planText");
+    }
+
+    // ===== IExternallyEditable（外部编辑，面向用户）=====
+
+    /// <inheritdoc />
+    public EditSnapshotWriter WriteSnapshot()
+    {
+        var w = new EditSnapshotWriter();
+        w.WriteType("PlanDocumentModule");
+        w.Write("planText", PlanText);
+        return w;
+    }
+
+    /// <inheritdoc />
+    public void ApplySnapshot(EditSnapshotReader reader)
+    {
+        PlanText = reader.Read<string>("planText");
     }
 }

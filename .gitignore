@@ -17,6 +17,9 @@ orange-v1.zip
 .ams-docs/
 .codebuddy/
 .ams/
+.workbuddy/
+MEMORY.md
+CONTEXT.md
 
 # 个人草稿
 口播稿.md
@@ -40,3 +43,6 @@ USER.md
 PROJECT.md
 COMMUNICATION.md
 RULE.md
+
+# 本地调试脚本（会话检视，不入库）
+playground/inspect*.mjs

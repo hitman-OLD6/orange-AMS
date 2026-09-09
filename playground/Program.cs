@@ -1,6 +1,7 @@
 using Orange.Ams;
 using Orange.Ams.App;
 using Orange.Ams.Bridges;
+using Orange.Ams.Handles;
 using Orange.Ams.Serialization;
 using Orange.Ams.AiService;
 using Orange.Ams.Systems;
@@ -39,6 +40,8 @@ PrintBanner();
 
 var app = new OrangeApp();
 app.Initialize();
+// 主通道新建/激活目标 AT 的默认桥接工厂（S2，2026-08-24）：Playground 用 Console 桥接
+app.DefaultBridgeFactory = _ => new BridgeModule(new ConsoleOutputRenderer());
 
 Console.WriteLine("框架初始化完成。");
 Console.WriteLine($"Workspace Root: {app.Config.WorkspaceRoot}");
@@ -445,8 +448,7 @@ static async Task RunDelegationSmokeTest()
     // ═══ 2-5. 完整委托-汇报生命周期（快速抢占策略） ═══
     Console.WriteLine("── 2. 子 Agent 创建 + 委托汇报 ──");
     Agent? parent = null;
-    SubAgentBackendModule? subBackend = null;
-    DelegationHandle? handle = null;
+    AgentHandle? handle = null;
     try
     {
         // 构造带委托能力的父 Agent
@@ -467,52 +469,36 @@ static async Task RunDelegationSmokeTest()
             new DelegationHandlerModule(),
             new ArchiveModule(new InMemoryArchiveStore()),
             new AgentFlowModule()));
+        parent.AgentTask = new AgentTask(parent);
         Check("父 Agent 创建成功", true);
 
         var def = DelegationTypeRegistry.Get("GenericDelivery")!;
-        var (h, backend) = DelegationBackendFactory.CreateBackend(
-            parent, def, """{"goal":"smoke-test","deliverable":"verify"}""", "smoke-layer-1");
-        handle = h;
-        subBackend = (SubAgentBackendModule)backend;
-        Check("CreateBackend 返回有效 handle", true);
+        handle = parent.DelegationHandler!.SubmitDelegation(
+            def, """{"goal":"smoke-test","deliverable":"verify"}""", "smoke-layer-1", null);
+        Check("SubmitDelegation 返回有效 handle", true);
 
-        // 快速轮询子 Agent（必须在 RunDelegationLoopAsync 取消前拿到引用）
+        // 快速轮询子 Agent（经句柄 TargetAgentId）
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Agent? child = null;
         while (child is null && sw.Elapsed < TimeSpan.FromSeconds(5))
         {
-            if (subBackend.ChildAgentId != Guid.Empty)
-                child = AgentRegistry.Get(subBackend.ChildAgentId);
+            if (handle!.TargetAgentId is Guid childId)
+                child = AgentRegistry.Get(childId);
             await Task.Delay(10);
         }
         Check("子 Agent 已注册到 AgentRegistry", child is not null);
 
         if (child is not null)
         {
-            // 手动建立 childAgentId → backend 映射（框架缺口）
-            parent!.DelegationHandler!.UpdateChildIdMapping(child.Id, subBackend);
-
             Check("子 Agent Role = GeneralBusinessRole", child.Role!.RoleId == "GeneralBusinessRole");
             Check("子 Agent DelegationModule 已注入", child.GetModule<DelegationModule>() is not null);
 
-            // SubmitReport 工具调用
+            // SubmitReport 工具调用（写子 agent 自己的 DelegationModule）
             var context = new ToolCallContext(
                 "smoke-report", new Dictionary<string, object?>(), child);
-            var result = await DelegationTools.SubmitReport("Success", """{"result":"ok"}""", context);
+            var result = await DelegationTools.SubmitReport("Success", """{"result":"ok"}""", null, context);
             Check("SubmitReport 返回 Success", result.Status == ToolResultStatus.Success);
-            Check("DelegationBackendModule.HasReport = true", subBackend.HasReport);
-
-            // DelegationBackendModule 门控
-            subBackend.SetChildArchiveId("smoke-archive#1");
-            var tools = subBackend.GetVisibleTools();
-            Check("GetVisibleTools 返回 LoadAgentArchive",
-                tools.Count == 1 && tools.First() == "LoadAgentArchive");
-
-            // 上下文注入
-            var buildSystem = parent.ContextManager!.BuildSystem!;
-            var request = buildSystem.Execute();
-            var hasReport = request.Messages.Any(m => m.Tags.Contains("delegation-report"));
-            Check("Build() 产出 delegation section 上下文", hasReport);
+            Check("DelegationModule.HasReport = true", child.GetModule<DelegationModule>()!.HasReport);
 
             // handle 完成
             var report = await handle.ReportTask;
@@ -525,7 +511,7 @@ static async Task RunDelegationSmokeTest()
                 await Task.Delay(200);
             Check("子 Agent IsDestroyed = true", child.IsDestroyed);
             Check("AgentRegistry 已注销",
-                AgentRegistry.Get(subBackend.ChildAgentId) is null);
+                AgentRegistry.Get(child.Id) is null);
         }
     }
     catch (Exception ex)
@@ -722,7 +708,7 @@ static async Task RunWebResearchSmokeTest()
         scanner.ScanType(typeof(PhasedPlanningTools));
         scanner.ScanType(typeof(WebTools));
 
-        var parent = AgentBuilder.Create(new AgentOptions(
+        var         parent = AgentBuilder.Create(new AgentOptions(
             new ConfigModule(),
             RoleModule.CreateFrom(RoleDefinitionRegistry.Get("AdapterRole")!),
             new InstructionModule(),
@@ -733,28 +719,27 @@ static async Task RunWebResearchSmokeTest()
             new DelegationHandlerModule(),
             new ArchiveModule(new InMemoryArchiveStore()),
             new AgentFlowModule()));
+        parent.AgentTask = new AgentTask(parent);
         Check("父 Agent 创建成功", parent is not null);
 
         var def = DelegationTypeRegistry.Get("WebResearch")!;
         var delegationJson = """{"researchTopic":"test topic","questions":["what is it?"],"depth":"Overview"}""";
-        var (handle, backend) = DelegationBackendFactory.CreateBackend(
-            parent!, def, delegationJson, "webresearch-smoke");
-        var subBackend = (SubAgentBackendModule)backend;
-        Check("CreateBackend 返回有效句柄", handle is not null);
+        var handle = parent!.DelegationHandler!.SubmitDelegation(
+            def, delegationJson, "webresearch-smoke", null)!;
+        Check("SubmitDelegation 返回有效句柄", handle is not null);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         Agent? child = null;
         while (child is null && sw.Elapsed < TimeSpan.FromSeconds(5))
         {
-            if (subBackend.ChildAgentId != Guid.Empty)
-                child = AgentRegistry.Get(subBackend.ChildAgentId);
+            if (handle!.TargetAgentId is Guid childId)
+                child = AgentRegistry.Get(childId);
             await Task.Delay(10);
         }
         Check("子 Agent 已注册到 AgentRegistry", child is not null);
 
         if (child is not null)
         {
-            parent!.DelegationHandler!.UpdateChildIdMapping(child.Id, subBackend);
             Check("子 Agent Role = WebResearchRole", child.Role!.RoleId == "WebResearchRole");
 
             var childTools = child!.ToolRegistry!.GetAll().Select(t => t.Name).ToHashSet();
@@ -767,9 +752,9 @@ static async Task RunWebResearchSmokeTest()
 
             var context = new ToolCallContext("smoke-report", new Dictionary<string, object?>(), child);
             var reportJson = """{"summary":"done","sources":"[{\"title\":\"E\",\"url\":\"https://e.com\",\"credibility\":\"high\",\"findings\":\"T\"}]","analysis":"ok","uncertainties":"none"}""";
-            var result = await DelegationTools.SubmitReport("WebResearchResult", reportJson, context);
+            var result = await DelegationTools.SubmitReport("WebResearchResult", reportJson, null, context);
             Check("SubmitReport(WebResearchResult) 返回 Success", result.Status == ToolResultStatus.Success);
-            Check("后端 HasReport = true", subBackend.HasReport);
+            Check("DelegationModule HasReport = true", child.GetModule<DelegationModule>()!.HasReport);
 
             var sw2 = System.Diagnostics.Stopwatch.StartNew();
             while (!child.IsDestroyed && sw2.Elapsed < TimeSpan.FromSeconds(10))

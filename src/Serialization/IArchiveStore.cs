@@ -62,6 +62,27 @@ public interface IArchiveStore
     /// <summary>删除指定主 agent 的整个归档目录（含子 agent）。返回是否成功。</summary>
     bool DeleteMainAgentArchive(Guid mainAgentId);
 
+    // ═══ at-snapshot.json 管理（阶段 4 G4，2026-08-18）═══
+
+    /// <summary>
+    /// 保存 AT 归档快照（at-snapshot.json）——主 agent 归档时写入，覆盖式单文件（最新版快照，裁定 3-a）。
+    /// 快照承载「句柄树元数据 + 每 agent 步骤位置 + 自动激活列表」，读档恢复句柄元数据/跨 AT 诊断用（Q1-a-1）。
+    /// </summary>
+    /// <param name="mainAgentId">主 agent ID（快照按主 agent 维度存储）。</param>
+    /// <param name="snapshot">序列化快照（<see cref="ArchiveManager.SerializeSnapshot"/> 产物）。</param>
+    void SaveSnapshot(Guid mainAgentId, JsonObject snapshot);
+
+    /// <summary>加载 AT 归档快照（at-snapshot.json）。不存在返回 null。</summary>
+    JsonObject? LoadSnapshot(Guid mainAgentId);
+
+    /// <summary>
+    /// 删除指定子 agent 的整个归档（含全部版本 + 递归后代子目录）。返回是否成功（不存在返回 true 幂等）。
+    /// 供外部删除委托后端时同步清除子 agent 归档（Q2b）。
+    /// </summary>
+    /// <param name="mainAgentId">所属主 agent ID。</param>
+    /// <param name="subAgentId">要删除归档的子 agent ID。</param>
+    bool DeleteSubAgentArchives(Guid mainAgentId, Guid subAgentId);
+
     /// <summary>
     /// 扫描存档目录重建归档索引。用于 index 不存在/损坏时的兜底恢复。
     /// 损坏检测：主 agent 目录中无 .json 文件 = 损坏，不纳入索引。

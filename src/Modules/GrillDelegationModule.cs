@@ -7,12 +7,11 @@ namespace Orange.Ams;
 
 /// <summary>
 /// Grill 委托状态模块--grill 模式专用，持委托对齐/实现两阶段状态。
-/// 实现 IToolVisibilityContributor（贡献子 agent 独有工具 AskQuestion/SwitchToImplementation）。
 /// 实现 IContextContributor（Implementation 阶段注入验收指令：完成后直接 SubmitReport 自动触发验收）。
 /// ModuleBase 已实现 IArchiveSerializable，无需重复声明。
 /// </summary>
 [ContextContributor(125)]
-public sealed class GrillDelegationModule : ModuleBase, IToolVisibilityContributor, IContextContributor
+public sealed class GrillDelegationModule : ModuleBase, IContextContributor
 {
     /// <summary>Grill 轮次门控：最大提问轮次。超过后自动切换到实现阶段。</summary>
     public const int MaxGrillRounds = 20;
@@ -32,6 +31,16 @@ public sealed class GrillDelegationModule : ModuleBase, IToolVisibilityContribut
     /// <summary>当前验收轮次计数（每次 SubmitReport 汇报拦截递增）。</summary>
     internal int ReviewRoundCount { get; set; }
 
+    /// <summary>
+    /// 重置 grill 轮次计数（读档唤醒时调用——唤醒 = 重新执行 = 轮次重计）。
+    /// 仅归零 GrillRoundCount（提问轮次）与 ReviewRoundCount（验收轮次）；Phase 保持读档恢复值不动。
+    /// </summary>
+    internal void ResetRoundCounters()
+    {
+        GrillRoundCount = 0;
+        ReviewRoundCount = 0;
+    }
+
     /// <summary>运行时构造。</summary>
     public GrillDelegationModule(string boundRoleId)
     {
@@ -44,19 +53,6 @@ public sealed class GrillDelegationModule : ModuleBase, IToolVisibilityContribut
     // ═══════════════════════════════════════════
     //  工具可见性
     // ═══════════════════════════════════════════
-
-    /// <summary>
-    /// 贡献子 agent 独有工具（白名单）。
-    /// Alignment 阶段：AskQuestion 提问 + SwitchToImplementation 客观守门。
-    /// Implementation 阶段：无额外工具--验收由 SubmitReport 拦截自动触发
-    /// （SubmitReport 为通用工具，经业务 Role 白名单可见，对齐阶段 GrillAlignerRole 不含 SubmitReport 天然不可见）。
-    /// </summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        if (Phase == GrillPhase.Alignment)
-            return new[] { "ams_AskQuestion", "ams_SwitchToImplementation" };
-        return Array.Empty<string>();
-    }
 
     // ═══════════════════════════════════════════
     //  上下文贡献
@@ -82,10 +78,11 @@ public sealed class GrillDelegationModule : ModuleBase, IToolVisibilityContribut
 
         var buildId = Guid.NewGuid().ToString("N");
         var fragment = new Fragment(buildId + "#f0", sb.ToString());
-        var message = new Message(buildId + "#grill-impl", AuthorRole.System, new[] { fragment });
+        // grill-context-section-ordering：非唯一 system 改 user role
+        var message = new Message(buildId + "#grill-impl", AuthorRole.User, new[] { fragment });
         message.Tags.Add("grill-impl-constraint");
         message.Owner = this;
-        operations.Add(new InjectOperation("instruction", new SingleMessageEntry(buildId + "#grill-impl-entry", message)));
+        operations.Add(new InjectOperation("goal", new SingleMessageEntry(buildId + "#grill-impl-entry", message)));
         return operations;
     }
 

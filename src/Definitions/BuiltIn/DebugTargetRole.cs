@@ -14,10 +14,11 @@ public static class DebugTargetRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
+            "delegation_SubmitReport",
             "GetReportSchema",
         },
-        ScoringWeights = new ScoringWeights { Quality = 15, Price = 20, CacheHitRate = 2.0 },
+        Keyword = RoutingKeyword.Cheapest,
+        CachePreferring = false,
     };
 }
 
@@ -35,8 +36,9 @@ public static class DebugOriginRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_RequestInternalDelegation",
+            "internal-delegation_RequestInternalDelegation",
         },
-        ScoringWeights = new ScoringWeights { Quality = 15, Price = 20, CacheHitRate = 2.0 },
+        Keyword = RoutingKeyword.Cheapest,
+        CachePreferring = false,
     };
 }

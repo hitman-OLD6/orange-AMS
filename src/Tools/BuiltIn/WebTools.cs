@@ -14,7 +14,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 反爬对抗（温和档）：UA 池随机 + 浏览器指纹头 + 请求节流随机延时 + 重试 jitter +
 /// 命中百度验证页自动换 UA 重试，仍失败切必应兜底。不做验证码识别/代理池等对抗。
 /// </summary>
-[ToolPackage("basis")]
+[ToolPackage("web")]
 public static class WebTools
 {
     /// <summary>可选 HTTP 代理地址（如 http://127.0.0.1:7890）。空字符串表示不启用代理。OrangeApp.Initialize 时从配置设置。</summary>

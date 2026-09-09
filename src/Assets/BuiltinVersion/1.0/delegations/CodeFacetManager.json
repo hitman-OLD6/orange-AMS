@@ -1,0 +1,44 @@
+{
+  "typeId": "CodeFacetManager",
+  "name": "代码功能管理者委托",
+  "description": "向代码功能管理者移交功能面需求。管理者维护功能面文档，拆分步骤委托执行者（代码分析/实现/搜索），完成后汇报功能面成果。",
+  "delegationCategory": "Delivery",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "FacetDescription": {
+        "type": "string",
+        "description": "功能面描述：该功能面是什么（如「用户认证」「订单系统」）。用于归档索引，规划者据此判定复用/新建/拆分"
+      },
+      "Task": {
+        "type": "string",
+        "description": "功能面需求：本次要做的功能面需求"
+      },
+      "Requirements": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "具体需求列表"
+      },
+      "AcceptanceCriteria": {
+        "type": "string",
+        "description": "验收标准"
+      }
+    },
+    "required": [
+      "FacetDescription",
+      "Task",
+      "AcceptanceCriteria"
+    ]
+  },
+  "reportDefinitionIds": [
+    "CodeFacetManagerReport"
+  ],
+  "backendDefinitionId": "SubAgentBackend",
+  "backendConfigJson": null,
+  "workflowPrompt": "## 代码功能管理者工作流程\r\n1. 读功能面文档了解现状（WriteFile 维护的 .md 文档，若不存在则新建）\r\n2. 拆分功能面需求为可委托的执行步骤\r\n3. 逐个委托执行者：需要了解代码先 CodeSearch/CodeAnalysis，实现任务 CodeImplementation\r\n4. 验收执行者汇报，必要时 LoadAgentArchive 读档重试\r\n5. 更新功能面文档（记录委托成果与遗留问题）\r\n6. SubmitReport 向规划者汇报功能面任务成果（多委托时指定 delegationId）",
+  "workflowPromptFragmentId": "CodeFacetManager",
+  "hooks": null,
+  "dynamicPromptScript": null
+}

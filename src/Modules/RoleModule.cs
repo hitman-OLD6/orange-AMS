@@ -35,6 +35,9 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
     /// <summary>工具白名单--该 Role 允许使用的工具名集合。</summary>
     public IReadOnlySet<string> AllowedToolNames { get; private set; }
 
+    /// <summary>工具包白名单（ADR 0041）--Role 声明的可见工具包集合，包内全部工具全名展开并入可见集。</summary>
+    public IReadOnlySet<string> AllowedPackages { get; private set; }
+
     /// <summary>标签声明（I5）--Role 声明的标签；标签匹配包标签（交集非空）→ 自动获得该包全部工具可见性。</summary>
     public IReadOnlySet<string> AllowedTags { get; private set; }
 
@@ -54,6 +57,12 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
     /// 读档时从 RoleDefinitionRegistry 按 RoleId 恢复。
     /// </summary>
     public RoleDefinition? RoleDefinition { get; private set; }
+
+    /// <summary>
+    /// 路由令牌——该 Role 持有的 AI 服务路由令牌（纯标识，与服务 1对1）。
+    /// 由 ApiRequestSystem 申请/写入；Role 切换（ApplyRole）时清空；不参与归档序列化。
+    /// </summary>
+    public Guid? RoutingToken { get; set; }
 
     /// <summary>Role 切换机制（附着本模块，编排 Role 切换 + Config re-merge）。CreateSystems 时创建。</summary>
     public RoleSwitchSystem? RoleSwitchSystem { get; private set; }
@@ -110,15 +119,20 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
     {
         ArgumentNullException.ThrowIfNull(definition);
         ExtraAllowedToolNames.Clear();
+        RoutingToken = null; // Role 切换删除路由令牌（I1）
         RoleId = definition.RoleId;
         Name = definition.Name;
         PromptText = definition.PromptText;
         // POCO 集合（List<string>）→ 运行时不可变集合（IReadOnlySet）
         AllowedDelegationTypes = new HashSet<string>(definition.AllowedDelegationTypes);
         AllowedToolNames = new HashSet<string>(definition.AllowedToolNames);
+        AllowedPackages = new HashSet<string>(definition.AllowedPackages);
         AllowedTags = new HashSet<string>(definition.AllowedTags);
         RequiredModalities = definition.ResolveRequiredModalities();
         SetRoleDefinition(definition);
+        // ADR 0041：白名单内容变化，失效展开缓存 + 工具表缓存（Role 切换为合法失效事件）
+        _visibleToolsCache = null;
+        Owner?.ToolRegistry?.RegistrySystem?.InvalidateVisibleToolsCache();
         // N-3：加载/切换时捕获片段元数据快照（与 PromptText 快照同一时刻）
         _fragmentInfoSnapshot = definition.PromptFragmentId is { } fid
             ? PromptFragmentManager.Instance.GetInfo(fid)
@@ -135,7 +149,8 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
         IReadOnlySet<string> allowedDelegationTypes,
         IReadOnlySet<string> allowedToolNames,
         IReadOnlySet<Type>? requiredModalities = null,
-        IReadOnlySet<string>? allowedTags = null)
+        IReadOnlySet<string>? allowedTags = null,
+        IReadOnlySet<string>? allowedPackages = null)
     {
         RoleId = roleId ?? throw new ArgumentNullException(nameof(roleId));
         Name = name ?? throw new ArgumentNullException(nameof(name));
@@ -144,6 +159,7 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
         AllowedToolNames = allowedToolNames ?? throw new ArgumentNullException(nameof(allowedToolNames));
         RequiredModalities = requiredModalities ?? new HashSet<Type>();
         AllowedTags = allowedTags ?? new HashSet<string>();
+        AllowedPackages = allowedPackages ?? new HashSet<string>();
     }
 
     /// <summary>读档用无参构造（反射创建空壳）。</summary>
@@ -156,6 +172,7 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
         AllowedToolNames = new HashSet<string>();
         RequiredModalities = new HashSet<Type>();
         AllowedTags = new HashSet<string>();
+        AllowedPackages = new HashSet<string>();
     }
 
     /// <inheritdoc />
@@ -176,6 +193,10 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
         foreach (var t in AllowedTags)
             allowedTags.Add(t);
         writer.Write("allowedTags", allowedTags);
+        var allowedPackages = new JsonArray();
+        foreach (var p in AllowedPackages)
+            allowedPackages.Add(p);
+        writer.Write("allowedPackages", allowedPackages);
         // ExtraAllowedToolNames 归档（grill 模式运行时注入，读档后恢复）
         var extraToolNames = new JsonArray();
         foreach (var t in ExtraAllowedToolNames)
@@ -190,27 +211,42 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
     /// <inheritdoc />
     protected override void ReadArchive(ArchiveReader reader)
     {
+        // 仅读 RoleId（定位最新角色定义）；其余字段由 ApplyRole 从最新角色定义刷新
         RoleId = reader.ReadString("roleId");
-        Name = reader.ReadString("name");
-        PromptText = reader.ReadString("promptText");
-        AllowedDelegationTypes = ReadStringSet(reader, "allowedDelegationTypes");
-        AllowedToolNames = ReadStringSet(reader, "allowedToolNames");
-        AllowedTags = ReadStringSet(reader, "allowedTags");
-        RequiredModalities = ReadTypeSet(reader, "requiredModalities");
 
-        // 恢复 ExtraAllowedToolNames
-        ExtraAllowedToolNames.Clear();
+        // 先暂存归档的运行时扩展白名单（ApplyRole 会清空，需在刷新后回填）
+        var extraNames = new List<string>();
         if (reader.ReadArray("extraAllowedToolNames") is { } extraArr)
         {
             foreach (var item in extraArr)
             {
                 if (item?.GetValue<string>() is { } s)
-                    ExtraAllowedToolNames.Add(s);
+                    extraNames.Add(s);
             }
         }
 
-        // 从全局注册表恢复 RoleDefinition 引用（按 RoleId 查找）
-        RoleDefinition = RoleDefinitionRegistry.Get(RoleId);
+        // 用最新角色定义全面刷新（白名单 + PromptText + Name + RequiredModalities），
+        // 角色定义更新后读档 agent 同步最新工具权限与提示词（读档角色白名单刷新 2026-08-24）。
+        var latest = RoleDefinitionRegistry.Get(RoleId);
+        if (latest is not null)
+        {
+            ApplyRole(latest);
+        }
+        else
+        {
+            // 回退：角色定义已删除——保留归档快照（Name/PromptText/白名单/RequiredModalities）
+            Name = reader.ReadString("name");
+            PromptText = reader.ReadString("promptText");
+            AllowedDelegationTypes = ReadStringSet(reader, "allowedDelegationTypes");
+            AllowedToolNames = ReadStringSet(reader, "allowedToolNames");
+            AllowedTags = ReadStringSet(reader, "allowedTags");
+            AllowedPackages = ReadStringSet(reader, "allowedPackages");
+            RequiredModalities = ReadTypeSet(reader, "requiredModalities");
+            RoleDefinition = null;
+        }
+
+        // 回填运行时扩展白名单
+        ExtraAllowedToolNames.UnionWith(extraNames);
     }
 
     private static IReadOnlySet<string> ReadStringSet(ArchiveReader reader, string key)
@@ -247,7 +283,9 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
     }
 
     /// <summary>
-    /// 构建上下文：注入角色提示词到 system section。
+    /// 构建上下文：注入角色提示词到 role-prompt section（中间区）。
+    /// R4/grill-context-section-ordering：role 不再提供系统提示词（系统提示词唯一来源为指令模块基础指令，
+    /// 注入 system section 且为 messages[0]）；角色提示词以 User role 消息注入 role-prompt section。
     /// 反思状态（R9）开启且 Role 有片段引用时，注入附带元数据包装
     /// （&lt;prompt-fragment id/version/path/editable&gt;...&lt;/prompt-fragment&gt;），
     /// 使 agent 感知可访问/修改的片段范围；非反思状态与现有一致。
@@ -272,32 +310,62 @@ public sealed class RoleModule : CoreModuleBase, IContextContributor, IToolVisib
             }
         }
         var fragment = new Fragment(Guid.NewGuid().ToString(), text);
-        var message = new Message(Guid.NewGuid().ToString(), AuthorRole.System, new[] { fragment });
+        var message = new Message(Guid.NewGuid().ToString(), AuthorRole.User, new[] { fragment });
         var entry = new SingleMessageEntry(Guid.NewGuid().ToString(), message);
-        operations.Add(new InjectOperation("system", entry));
+        operations.Add(new InjectOperation("role-prompt", entry));
         return operations;
     }
 
     /// <summary>
-    /// 贡献工具可见性（白名单叠加模型）：返回 AllowedToolNames ∪ ExtraAllowedToolNames ∪ 标签匹配包展开工具名 作为基线可见白名单。
-    /// 该 Role 允许的工具对该 Agent 可见，其余默认不可见。其余贡献者（ConversationModule/FileWindowModule/ReportModule）
-    /// 在此基线上叠加贡献各自门控工具。Agent 构造时注册为可见性贡献者。
-    /// ExtraAllowedToolNames 为运行时扩展（按需注入的额外工具）。
-    /// 标签展开（I5）：Role 标签 ∩ 包标签（交集非空）→ 该包全部工具全名加入可见集（白名单并集 - 黑名单并集模式不变）。
+    /// 贡献工具可见性（白名单叠加模型）：返回 AllowedToolNames ∪ AllowedPackages 展开 ∪ AllowedTags 展开 ∪ ExtraAllowedToolNames 作为基线可见白名单。
+    /// 该 Role 允许的工具对该 Agent 可见，其余默认不可见。其余贡献者在此基线上叠加贡献各自门控工具。
+    /// Agent 构造时注册为可见性贡献者。
+    /// ExtraAllowedToolNames 为运行时扩展（按需注入的额外工具），实时合并（不缓存）。
+    /// 包展开（ADR 0041）：AllowedPackages 声明的包内全部工具全名并入可见集。
+    /// 标签展开（I5）：Role 标签 ∩ 包标签（交集非空）→ 该包全部工具全名加入可见集。
+    /// 缓存：基础三白名单展开结果缓存于 _visibleToolsCache，ApplyRole（Role 切换/加载）时失效。
     /// </summary>
     public IReadOnlyCollection<string> GetVisibleTools()
     {
-        var combined = new HashSet<string>(AllowedToolNames);
-        combined.UnionWith(ExtraAllowedToolNames);
-
-        // 标签 → 包 → 工具全名 实时展开（包数量少，无缓存需求）
-        foreach (var tag in AllowedTags)
+        // 基础部分（三白名单）缓存；ApplyRole 时失效
+        var combined = _visibleToolsCache;
+        if (combined is null)
         {
-            foreach (var packageId in ToolPackageRegistry.GetPackagesByTag(tag))
-                combined.UnionWith(ToolPackageRegistry.GetPackageToolNames(packageId));
+            combined = new HashSet<string>(AllowedToolNames);
+
+            // 包 → 工具全名 展开（ADR 0041；层1元数据缺失时回退 EngineToolCatalog）
+            foreach (var packageId in AllowedPackages)
+                combined.UnionWith(ResolvePackageToolNames(packageId));
+
+            // 标签 → 包 → 工具全名 展开（I5）
+            foreach (var tag in AllowedTags)
+            {
+                foreach (var packageId in ToolPackageRegistry.GetPackagesByTag(tag))
+                    combined.UnionWith(ToolPackageRegistry.GetPackageToolNames(packageId));
+            }
+
+            _visibleToolsCache = combined;
         }
 
-        return combined;
+        // ExtraAllowedToolNames 实时合并（运行时扩展，不参与缓存）
+        if (ExtraAllowedToolNames.Count == 0)
+            return combined;
+
+        var merged = new HashSet<string>(combined);
+        merged.UnionWith(ExtraAllowedToolNames);
+        return merged;
+    }
+
+    /// <summary>ADR 0041：三白名单（AllowedToolNames ∪ AllowedPackages ∪ AllowedTags）展开结果缓存。ApplyRole 时失效。</summary>
+    private HashSet<string>? _visibleToolsCache;
+
+    /// <summary>ADR 0041：包 → 工具全名。优先层1元数据（ToolPackageRegistry，含动态包），缺失时回退引擎内置包目录（EngineToolCatalog）。</summary>
+    private static IReadOnlyCollection<string> ResolvePackageToolNames(string packageId)
+    {
+        var fromRegistry = ToolPackageRegistry.GetPackageToolNames(packageId);
+        return fromRegistry.Count > 0
+            ? fromRegistry
+            : Orange.Ams.Tools.EngineToolCatalog.GetPackageToolNames(packageId);
     }
 
     // ===== IExternallyEditable（外部编辑，ADR 0033）=====

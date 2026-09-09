@@ -1,0 +1,35 @@
+{
+  "formId": "CodeImplementation",
+  "name": "代码实现",
+  "description": "代码实现任务。读写工作区文件，可执行构建和测试验证。不允许删除文件。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Task": { "type": "string", "description": "实现任务描述" },
+      "FilesToModify": { "type": "array", "items": { "type": "string" }, "description": "预期修改的文件" },
+      "Requirements": { "type": "array", "items": { "type": "string" }, "description": "具体需求" },
+      "AcceptanceCriteria": { "type": "string", "description": "验收标准" }
+    },
+    "required": ["Task", "AcceptanceCriteria"]
+  },
+  "role": {
+    "persona": "# 代码实现执行者\n你是代码实现执行者。严格依据需求文档与契约实现。\n\n## 工作流程\n1. 先理解现有代码再修改——read/glob/grep 阅读相关实现。\n2. 修改优先补丁式替换（edit），新建文件用 write。\n3. 修改后执行构建或测试验证（pwsh）。\n4. 自验证：确保修改不引入编译错误。\n5. 不得删除文件。",
+    "toolFilter": { "allow": ["read", "write", "edit", "glob", "grep", "pwsh"], "deny": ["subagent", "subagent_fork", "workflow", "ralph", "report", "grill_delegate"] },
+    "allowedForms": ["CodeResearch", "CodeImplementation"]
+  },
+  "reportSchema": {
+    "typeId": "CodeImplementationResult",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "filesModified": { "type": "array", "items": { "type": "string" }, "description": "修改的文件列表" },
+        "testsRun": { "type": "string", "description": "执行的测试与结果" },
+        "summary": { "type": "string", "description": "完成摘要（如何满足验收标准）" }
+      },
+      "required": ["summary"],
+      "additionalProperties": false
+    }
+  },
+  "workflowPrompt": null,
+  "grillDefault": false
+}

@@ -1,0 +1,77 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Orange.Ams.UI.Views.AiServiceConfigWindow"
+        Title="AI 服务配置"
+        Width="920" Height="640"
+        WindowStartupLocation="CenterOwner">
+
+    <Grid ColumnDefinitions="360, 4, *" Margin="8">
+
+        <!-- 左栏：可用服务 + 禁用区 -->
+        <Border Grid.Column="0" BorderBrush="LightGray" BorderThickness="0,0,1,0" Padding="8">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="可用服务" FontWeight="Bold" FontSize="14" Margin="0,0,0,8" />
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel Spacing="2">
+                        <ItemsControl ItemsSource="{Binding AvailableFiles}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border BorderBrush="#DDDDDD" BorderThickness="0,0,0,1" Padding="0,4" Margin="0,2">
+                                        <Grid ColumnDefinitions="*, Auto, Auto, Auto">
+                                            <StackPanel Grid.Column="0" Spacing="1">
+                                                <TextBlock Text="{Binding ServiceId}" FontWeight="SemiBold" />
+                                                <TextBlock Text="{Binding Provider}" FontSize="11" Foreground="#777777" />
+                                            </StackPanel>
+                                            <Button Grid.Column="1" Content="编辑" Padding="8,4" Click="Edit_Click" />
+                                            <Button Grid.Column="2" Content="禁用" Padding="8,4" Click="Disable_Click" />
+                                            <Button Grid.Column="3" Content="复制" Padding="8,4" Click="Copy_Click" />
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Text="禁用区" FontWeight="Bold" FontSize="13" Margin="0,12,0,4"
+                                   IsVisible="{Binding DisabledFiles.Count}" />
+                        <ItemsControl ItemsSource="{Binding DisabledFiles}" IsVisible="{Binding DisabledFiles.Count}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid ColumnDefinitions="*, Auto" Margin="0,2">
+                                        <StackPanel Grid.Column="0" Spacing="1">
+                                            <TextBlock Text="{Binding ServiceId}" Foreground="#999999" />
+                                            <TextBlock Text="{Binding Provider}" FontSize="11" Foreground="#AAAAAA" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Content="恢复" Padding="8,4" Click="Restore_Click" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+
+                        <TextBlock Text="暂无服务配置文件" FontSize="12" Foreground="#999999" Margin="0,8"
+                                   IsVisible="{Binding !AvailableFiles.Count}" />
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <GridSplitter Grid.Column="1" Width="4" ResizeDirection="Columns" Background="Transparent" />
+
+        <!-- 右栏：编辑区 -->
+        <Border Grid.Column="2" Padding="8">
+            <DockPanel>
+                <TextBlock DockPanel.Dock="Top" Text="{Binding EditorTitle}" FontWeight="Bold" FontSize="14"
+                           Margin="0,0,0,8" IsVisible="{Binding EditorTitle, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+                <TextBlock DockPanel.Dock="Top" Text="从左侧选中一个服务开始编辑" FontSize="12" Foreground="#999999"
+                           Margin="0,0,0,8" IsVisible="{Binding EditorTitle, Converter={x:Static ObjectConverters.IsNull}}" />
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <ContentControl Content="{Binding EditorPanel}" />
+                </ScrollViewer>
+                <TextBlock DockPanel.Dock="Bottom" Text="{Binding StatusMessage}" Foreground="#CC0000"
+                           TextWrapping="Wrap" Margin="0,8,0,0"
+                           IsVisible="{Binding StatusMessage, Converter={x:Static StringConverters.IsNotNullOrEmpty}}" />
+            </DockPanel>
+        </Border>
+
+    </Grid>
+
+</Window>

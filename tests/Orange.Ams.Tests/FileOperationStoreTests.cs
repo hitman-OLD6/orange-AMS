@@ -1,6 +1,7 @@
 using System.Text.Json;
 
 using Orange.Ams.Modules;
+using Orange.Ams.Tests.TestHelpers;
 
 using Xunit;
 
@@ -10,30 +11,16 @@ namespace Orange.Ams.Tests;
 /// FileOperationStore 单元测试（T2）：镜像目录映射、JSON 往返、per-file 锁并发原子性、滚动清理持久化、枚举与删除、workspace 外拒绝、损坏容错。
 /// 固定测试模式（D38）：临时目录模拟 workspaceRoot，Dispose 时清理。
 /// </summary>
-public class FileOperationStoreTests : IDisposable
+[Collection("ams-tests")]
+public class FileOperationStoreTests
 {
     private readonly string _tempRoot;
     private readonly FileOperationStore _store;
 
-    public FileOperationStoreTests()
+    public FileOperationStoreTests(TestTempDirFixture fixture)
     {
-        _tempRoot = Path.Combine(Path.GetTempPath(), "ams-fileops-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(_tempRoot);
+        _tempRoot = fixture.CreateTempDir("ams-fileops");
         _store = new FileOperationStore(_tempRoot);
-    }
-
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(_tempRoot, recursive: true);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
     }
 
     private static FileOperation WriteOp(string content, string agentId = "agent-1") =>
@@ -301,7 +288,8 @@ public class FileOperationStoreTests : IDisposable
     [Fact]
     public void workspace外路径_Load返回null_SaveDeleteExecute返回false()
     {
-        var outsideDir = Path.Combine(Path.GetTempPath(), "ams-outside-" + Guid.NewGuid().ToString("N")[..8]);
+        // 虚拟根下 _tempRoot 的兄弟目录（workspace 外，但仍在虚拟根内由 fixture 统一清理）
+        var outsideDir = Path.Combine(Path.GetDirectoryName(_tempRoot)!, "ams-outside");
         var outside = Path.Combine(outsideDir, "x.cs");
         try
         {
@@ -313,10 +301,7 @@ public class FileOperationStoreTests : IDisposable
         }
         finally
         {
-            if (Directory.Exists(outsideDir))
-            {
-                Directory.Delete(outsideDir, recursive: true);
-            }
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 

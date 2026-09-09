@@ -12,14 +12,18 @@ namespace Orange.Ams.Tests;
 /// <summary>
 /// linter 工具级测试：路径边界、输出结构、目录模式、15 角色白名单完整性。
 /// </summary>
+[Collection("ams-tests")]
 public class LintToolsTests
 {
-    private static string CreateTempDir()
+    private readonly TestTempDirFixture _fixture;
+
+    public LintToolsTests(TestTempDirFixture fixture)
     {
-        var dir = Path.Combine(Path.GetTempPath(), "ams-lint-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
-        return dir;
+        _fixture = fixture;
     }
+
+    private string CreateTempDir()
+        => _fixture.CreateTempDir("ams-lint");
 
     private static ToolCallContext CreateContext(string workspaceRoot)
     {
@@ -35,7 +39,7 @@ public class LintToolsTests
     public async Task LintCode_工作区外路径_返回错误()
     {
         var workspace = CreateTempDir();
-        var outside = Path.Combine(Path.GetTempPath(), "ams-lint-outside-" + Guid.NewGuid().ToString("N")[..8] + ".cs");
+        var outside = Path.Combine(_fixture.Root, "ams-lint-outside-" + Guid.NewGuid().ToString("N")[..8] + ".cs");
         try
         {
             File.WriteAllText(outside, "class X { }");
@@ -47,9 +51,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
-            if (File.Exists(outside))
-                File.Delete(outside);
+            // 临时文件由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -66,7 +68,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -83,7 +85,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -124,7 +126,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -150,7 +152,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -170,7 +172,70 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
+        }
+    }
+
+    [Fact]
+    public async Task LintCode_多文件诊断_应用键名剥离()
+    {
+        // 6 文件 × 各 1 条语法错误 → diagnostics ≥5 剥离为 {keys, values}（对齐 SearchFile 风格）
+        var workspace = CreateTempDir();
+        try
+        {
+            var paths = new List<string>();
+            for (var i = 0; i < 6; i++)
+            {
+                var file = Path.Combine(workspace, $"bad{i}.cs");
+                File.WriteAllText(file, $"class Bad{i} {{ void M( {{ }}");
+                paths.Add(Path.GetFileName(file));
+            }
+            var ctx = CreateContext(workspace);
+            var result = await LintTools.LintCode(paths, null, ctx, CancellationToken.None);
+
+            var json = JsonSerializer.Serialize(result);
+            using var doc = JsonDocument.Parse(json);
+            var results = doc.RootElement.GetProperty("results");
+            // results 数组 6 条结构一致 → 剥离为 {keys, values}
+            Assert.True(results[0].TryGetProperty("keys", out _));
+            Assert.True(results[0].TryGetProperty("values", out _));
+            // 每条剥离后的 result values 元素含诊断（diagnostics 在保留下来的对象字段中）
+            var firstValue = results[0].GetProperty("values")[0];
+            Assert.True(firstValue.GetArrayLength() >= 1);
+        }
+        finally
+        {
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
+        }
+    }
+
+    [Fact]
+    public async Task LintCode_结果过大_返回错误与统计()
+    {
+        // 40 文件 × 各 1 条语法错误 → 返回 JSON > 2000 字符 → ToolResult.Error + 统计（无正文）
+        var workspace = CreateTempDir();
+        try
+        {
+            var paths = new List<string>();
+            for (var i = 0; i < 40; i++)
+            {
+                var file = Path.Combine(workspace, $"many{i}.cs");
+                File.WriteAllText(file, $"class Many{i} {{ void M( {{ }}");
+                paths.Add(Path.GetFileName(file));
+            }
+            var ctx = CreateContext(workspace);
+            var result = await LintTools.LintCode(paths, null, ctx, CancellationToken.None);
+
+            var tr = Assert.IsType<ToolResult>(result);
+            Assert.Equal(ToolResultStatus.Error, tr.Status);
+            Assert.Contains("检查结果过大", tr.ErrorMessage);
+            Assert.Contains("涉及文件数", tr.ErrorMessage);
+            Assert.Contains("按错误码分布", tr.ErrorMessage);
+            Assert.Contains("CS", tr.ErrorMessage); // 含错误码计数
+        }
+        finally
+        {
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -201,7 +266,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -224,7 +289,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -232,10 +297,9 @@ public class LintToolsTests
     public async Task LintDirectory_工作区外目录_返回错误()
     {
         var workspace = CreateTempDir();
-        var outside = Path.Combine(Path.GetTempPath(), "ams-lint-outdir-" + Guid.NewGuid().ToString("N")[..8]);
+        var outside = _fixture.CreateTempDir("ams-lint-outdir");
         try
         {
-            Directory.CreateDirectory(outside);
             var ctx = CreateContext(workspace);
             var result = await LintTools.LintDirectory(outside, true, null, ctx, CancellationToken.None);
             var tr = Assert.IsType<ToolResult>(result);
@@ -243,8 +307,7 @@ public class LintToolsTests
         }
         finally
         {
-            Directory.Delete(workspace, true);
-            Directory.Delete(outside, true);
+            // 临时目录由 TestTempDirFixture 集合结束统一清理
         }
     }
 
@@ -278,14 +341,14 @@ public class LintToolsTests
         var roles = BuiltInDefinitions.GetAllRoles();
         var role = Assert.Single(roles, r => r.RoleId == roleId);
         Assert.NotNull(role.AllowedToolNames);
-        Assert.Contains("basis_LintCode", role.AllowedToolNames);
-        Assert.Contains("basis_LintDirectory", role.AllowedToolNames);
+        Assert.Contains("lint_LintCode", role.AllowedToolNames);
+        Assert.Contains("lint_LintDirectory", role.AllowedToolNames);
     }
 
     [Fact]
-    public void EngineToolCatalog_basis包含LintTools()
+    public void EngineToolCatalog_lint包含LintTools()
     {
-        var classes = EngineToolCatalog.GetClasses("basis");
+        var classes = EngineToolCatalog.GetClasses("lint");
         Assert.Contains(typeof(LintTools), classes);
     }
 }

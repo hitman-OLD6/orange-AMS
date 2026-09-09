@@ -4,6 +4,7 @@ using Orange.Ams.AiService;
 using Orange.Ams.Context;
 using Orange.Ams.Context.Records;
 using Orange.Ams.Definitions.BuiltIn;
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Serialization;
 using Orange.Ams.Systems;
@@ -27,15 +28,17 @@ public class CompressionMigrationTests : IDisposable
 
     private static void EnsureDefinitionsRegistered()
     {
-        if (RoleDefinitionRegistry.Get("CompressionRole") is null)
-            RoleDefinitionRegistry.Register(CompressionRole.Definition);
+        // 独立哨兵（对齐 InternalDelegationBackendTests.RegisterDebugDefinitions）：不得用 DebugOriginRole 作
+        // DebugTargetRole 的注册哨兵——跨类执行时其它测试可能只注册 DebugOriginRole（如 ReportContentStateTests），
+        // 共享哨兵会漏注册 DebugTargetRole，导致 SwitchRole 抛异常。
+        if (RoleDefinitionRegistry.Get("ContextManagerRole") is null)
+            RoleDefinitionRegistry.Register(ContextManagerRole.Definition);
         if (RoleDefinitionRegistry.Get("DebugOriginRole") is null)
-        {
             RoleDefinitionRegistry.Register(DebugOriginRole.Definition);
+        if (RoleDefinitionRegistry.Get("DebugTargetRole") is null)
             RoleDefinitionRegistry.Register(DebugTargetRole.Definition);
-        }
-        if (DelegationTypeRegistry.Get("ContextCompression") is null)
-            DelegationTypeRegistry.Register(ContextCompressionDelegation.Definition);
+        if (DelegationTypeRegistry.Get("ContextMaintenance") is null)
+            DelegationTypeRegistry.Register(ContextMaintenanceDelegation.Definition);
         if (DelegationTypeRegistry.Get("DebugInternalDelegation") is null)
             DelegationTypeRegistry.Register(DebugInternalDelegation.Definition);
     }
@@ -47,7 +50,7 @@ public class CompressionMigrationTests : IDisposable
         var scanner = new ToolReflectionScanner(toolRegistry.Register);
         scanner.ScanType(typeof(DelegationTools));
         scanner.ScanType(typeof(CompressionTools));
-        scanner.ScanType(typeof(ContextCompressionRequestTools));
+        scanner.ScanType(typeof(ContextMaintenanceRequestTools));
 
         var options = new AgentOptions(
             new ConfigModule(),
@@ -60,7 +63,9 @@ public class CompressionMigrationTests : IDisposable
             new DelegationHandlerModule(),
             new ArchiveModule(new InMemoryArchiveStore()),
             new AgentFlowModule());
-        return (AgentBuilder.Create(options), toolRegistry);
+        var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
+        return (agent, toolRegistry);
     }
 
     /// <summary>构造含一条 AssistantRecord 的 ParseResultEntry InjectOperation。</summary>
@@ -94,13 +99,13 @@ public class CompressionMigrationTests : IDisposable
     public void RecordPostProcessModule_RoleRouting()
     {
         EnsureDefinitionsRegistered();
-        var (agent, _) = CreateAgent(CompressionRole.Definition);
+        var (agent, _) = CreateAgent(ContextManagerRole.Definition);
 
         var rppm = agent.GetModule<RecordPostProcessModule>()!;
 
-        // 注册 CompressionRole role handler：保留所有 record（测试用）
+        // 注册 ContextManagerRole role handler：保留所有 record（测试用）
         var handlerCalled = false;
-        rppm.RegisterRoleHandler("CompressionRole", (record, currentRole) =>
+        rppm.RegisterRoleHandler("ContextManagerRole", (record, currentRole) =>
         {
             handlerCalled = true;
             return new[] { new SingleMessageEntry(Guid.NewGuid().ToString(), record.ToMessage()) };
@@ -111,14 +116,14 @@ public class CompressionMigrationTests : IDisposable
 
         var result = rppm.Build(ops, new BuildContext());
 
-        // currentRole=CompressionRole，匹配 role handler -> handler 被调用
+        // currentRole=ContextManagerRole，匹配 role handler -> handler 被调用
         Assert.True(handlerCalled);
         // 结果含 ReplaceOperation（handler 返回非空，保留 record）
         Assert.Contains(result.Operations, op => op is ReplaceOperation);
     }
 
     [Fact]
-    public void RecordPostProcessModule_DefaultHandler_BlocksCompressionRole()
+    public void RecordPostProcessModule_DefaultHandler_BlocksContextManagerRole()
     {
         EnsureDefinitionsRegistered();
         // 用 DebugOriginRole 作为当前 role
@@ -127,12 +132,12 @@ public class CompressionMigrationTests : IDisposable
         var rppm = agent.GetModule<RecordPostProcessModule>()!;
 
         // 不注册任何 role handler -> 走 _defaultHandler
-        // CompressionRole 的 record 在非 CompressionRole 视角下应被屏蔽
-        var ops = BuildConversationWithAssistant("rec-1", "hello", "CompressionRole");
+        // ContextManagerRole 的 record 在非 ContextManagerRole 视角下应被屏蔽
+        var ops = BuildConversationWithAssistant("rec-1", "hello", "ContextManagerRole");
 
         var result = rppm.Build(ops, new BuildContext());
 
-        // _defaultHandler 通配屏蔽 CompressionRole record -> RemoveOperation
+        // _defaultHandler 通配屏蔽 ContextManagerRole record -> RemoveOperation
         Assert.Contains(result.Operations, op => op is RemoveOperation);
     }
 
@@ -144,12 +149,12 @@ public class CompressionMigrationTests : IDisposable
 
         var rppm = agent.GetModule<RecordPostProcessModule>()!;
 
-        // 非 CompressionRole 的其他 Role record 应保留（子 Agent 切换 Role 后仍可见）
+        // 非 ContextManagerRole 的其他 Role record 应保留（子 Agent 切换 Role 后仍可见）
         var ops = BuildConversationWithAssistant("rec-1", "hello", "SomeOtherRole");
 
         var result = rppm.Build(ops, new BuildContext());
 
-        // _defaultHandler 保留非 CompressionRole record -> ReplaceOperation（非 RemoveOperation）
+        // _defaultHandler 保留非 ContextManagerRole record -> ReplaceOperation（非 RemoveOperation）
         Assert.Contains(result.Operations, op => op is ReplaceOperation);
         Assert.DoesNotContain(result.Operations, op => op is RemoveOperation);
     }
@@ -172,14 +177,14 @@ public class CompressionMigrationTests : IDisposable
     }
 
     // ═══════════════════════════════════════════
-    //  测试 2: CompressionModule_Build_DualBehavior_CompressionRole
+    //  测试 2: CompressionModule_Build_DualBehavior_ContextManagerRole
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void CompressionModule_Build_DualBehavior_CompressionRole_AppendsProjection()
+    public void CompressionModule_Build_DualBehavior_ContextManagerRole_AppendsProjection()
     {
         EnsureDefinitionsRegistered();
-        var (agent, _) = CreateAgent(CompressionRole.Definition);
+        var (agent, _) = CreateAgent(ContextManagerRole.Definition);
 
         var cm = new CompressionModule();
         cm.Register(agent);
@@ -192,7 +197,7 @@ public class CompressionMigrationTests : IDisposable
 
         var result = cm.Build(ops, new BuildContext());
 
-        // CompressionRole + IsActive=true -> 追加投影条目（InsertAfterOperation）
+        // ContextManagerRole + IsActive=true -> 追加投影条目（InsertAfterOperation）
         var insertAfter = result.Operations.OfType<InsertAfterOperation>().FirstOrDefault();
         Assert.NotNull(insertAfter);
         // 追加条目含投影信息
@@ -266,10 +271,10 @@ public class CompressionMigrationTests : IDisposable
     // ═══════════════════════════════════════════
 
     [Fact]
-    public void CompressionModule_IsActive_Gate_CompressionRole()
+    public void CompressionModule_IsActive_Gate_ContextManagerRole()
     {
         EnsureDefinitionsRegistered();
-        var (agent, _) = CreateAgent(CompressionRole.Definition);
+        var (agent, _) = CreateAgent(ContextManagerRole.Definition);
 
         var cm = new CompressionModule { IsActive = false };
         cm.Register(agent);
@@ -280,7 +285,7 @@ public class CompressionMigrationTests : IDisposable
 
         var result = cm.Build(ops, new BuildContext());
 
-        // IsActive=false + CompressionRole -> 弃权，无追加
+        // IsActive=false + ContextManagerRole -> 弃权，无追加
         Assert.DoesNotContain(result.Operations, op => op is InsertAfterOperation);
     }
 
@@ -310,26 +315,26 @@ public class CompressionMigrationTests : IDisposable
     public void CompressionModule_PermissionCheck_NoActiveDelegation_Throws()
     {
         EnsureDefinitionsRegistered();
-        var (agent, _) = CreateAgent(CompressionRole.Definition);
+        var (agent, _) = CreateAgent(ContextManagerRole.Definition);
 
         var cm = new CompressionModule();
         cm.Register(agent);
 
         // 无 InternalDelegationContextModule -> 抛异常
-        Assert.Throws<InvalidOperationException>(() => cm.RequireActiveCompressionContext());
+        Assert.Throws<InvalidOperationException>(() => cm.RequireActiveContextMaintenanceContext());
     }
 
     [Fact]
     public void CompressionModule_PermissionCheck_WrongRole_Throws()
     {
         EnsureDefinitionsRegistered();
-        var (agent, _) = CreateAgent(DebugOriginRole.Definition); // 非 CompressionRole
+        var (agent, _) = CreateAgent(DebugOriginRole.Definition); // 非 ContextManagerRole
 
         var cm = new CompressionModule();
         cm.Register(agent);
 
         // 即使有 context module（这里没有），Role 不对也抛异常
-        Assert.Throws<InvalidOperationException>(() => cm.RequireActiveCompressionContext());
+        Assert.Throws<InvalidOperationException>(() => cm.RequireActiveContextMaintenanceContext());
     }
 
     // ═══════════════════════════════════════════
@@ -344,7 +349,7 @@ public class CompressionMigrationTests : IDisposable
 
         var context = new ToolCallContext("test-call", new Dictionary<string, object?>(), agent, layerId: null);
 
-        var result = ContextCompressionRequestTools.RequestContextCompression("上下文过长", "最近20条", context);
+        var result = ContextMaintenanceRequestTools.RequestContextMaintenance("上下文过长", "最近20条", context);
 
         Assert.Equal(ToolResultStatus.Success, result.Status);
 
@@ -375,7 +380,7 @@ public class CompressionMigrationTests : IDisposable
 
         // 1. 发起压缩委托
         var reqContext = new ToolCallContext("req-call", new Dictionary<string, object?>(), agent, layerId: null);
-        var reqResult = ContextCompressionRequestTools.RequestContextCompression("压缩", null, reqContext);
+        var reqResult = ContextMaintenanceRequestTools.RequestContextMaintenance("压缩", null, reqContext);
         Assert.Equal(ToolResultStatus.Success, reqResult.Status);
 
         // 2. 等待 InternalDelegationContextModule 注册（ExecuteAsync 异步）
@@ -391,20 +396,20 @@ public class CompressionMigrationTests : IDisposable
         // 3. 验证 role handler 已注册（CompressionModule 存在）
         Assert.NotNull(agent.GetModule<CompressionModule>());
 
-        // 4. 模拟 CompressionRole 调用 SubmitReport
+        // 4. 模拟 ContextManagerRole 调用 SubmitReport
         // SubmitReport 需要 InternalDelegationContextModule 存在
         var reportJson = """{"summary":"done","createdProjectionCount":0,"updatedProjectionCount":0,"deletedProjectionCount":0,"preservedCriticalInfo":[],"warnings":[]}""";
         var reportContext = new ToolCallContext("report-call", new Dictionary<string, object?>(), agent, layerId: null);
-        var reportResult = await DelegationTools.SubmitReport("CompressionResult", reportJson, reportContext);
+        var reportResult = await DelegationTools.SubmitReport("CompressionResult", reportJson, null, reportContext);
 
         Assert.Equal(ToolResultStatus.Success, reportResult.Status);
 
-        // 5. 验证 CompressionRole role handler 被注销
-        // 注销后，CompressionRole 的 record 在 Build 时走 _defaultHandler（通配屏蔽 CompressionRole）
+        // 5. 验证 ContextManagerRole role handler 被注销
+        // 注销后，ContextManagerRole 的 record 在 Build 时走 _defaultHandler（通配屏蔽 ContextManagerRole）
         // 由于 role 切换回 origin role，这里验证 handler 已从 _roleHandlers 移除
         // 间接验证：rppm.UnregisterRoleHandler 返回 false（已注销）
         var rppm = agent.GetModule<RecordPostProcessModule>()!;
-        Assert.False(rppm.UnregisterRoleHandler("CompressionRole"));
+        Assert.False(rppm.UnregisterRoleHandler("ContextManagerRole"));
     }
 
     // ═══════════════════════════════════════════
@@ -415,7 +420,7 @@ public class CompressionMigrationTests : IDisposable
     public void CompressionModule_Archive_RoundTrip()
     {
         EnsureDefinitionsRegistered();
-        var (agent, _) = CreateAgent(CompressionRole.Definition);
+        var (agent, _) = CreateAgent(ContextManagerRole.Definition);
 
         var original = new CompressionModule();
         original.Register(agent);

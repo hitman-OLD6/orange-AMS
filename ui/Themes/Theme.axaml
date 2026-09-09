@@ -16,6 +16,7 @@
          Status Colors（状态色）
          ═══════════════════════════════════════════════════════════ -->
     <Color x:Key="StatusError">#E74C3C</Color>
+    <Color x:Key="StatusErrorLight">#FDECEA</Color>
     <Color x:Key="StatusThinking">#9B59B6</Color>
     <Color x:Key="StatusIdle">#888888</Color>
     <Color x:Key="StatusArchived">#AAAAAA</Color>
@@ -30,11 +31,12 @@
     <Color x:Key="SurfacePressed">#E0E0E0</Color>
     <Color x:Key="SurfaceBorder">#E0E0E0</Color>
     <Color x:Key="SurfaceDivider">#D5D5D5</Color>
+    <Color x:Key="SurfaceCode">#F0F0F0</Color>
 
     <!-- ═══════════════════════════════════════════════════════════
-         MenuBar Colors（顶部菜单栏）
+         MenuBar Colors（顶部菜单栏，R4：换更鲜艳天蓝）
          ═══════════════════════════════════════════════════════════ -->
-    <Color x:Key="MenuBarBackground">#2C3E50</Color>
+    <Color x:Key="MenuBarBackground">#3498DB</Color>
 
     <!-- ═══════════════════════════════════════════════════════════
          Text Colors（文字色）
@@ -51,6 +53,7 @@
     <SolidColorBrush x:Key="BrandSecondaryBrush" Color="{StaticResource BrandSecondary}"/>
     <SolidColorBrush x:Key="BrandSecondaryLightBrush" Color="{StaticResource BrandSecondaryLight}"/>
     <SolidColorBrush x:Key="StatusErrorBrush" Color="{StaticResource StatusError}"/>
+    <SolidColorBrush x:Key="StatusErrorLightBrush" Color="{StaticResource StatusErrorLight}"/>
     <SolidColorBrush x:Key="StatusThinkingBrush" Color="{StaticResource StatusThinking}"/>
     <SolidColorBrush x:Key="StatusIdleBrush" Color="{StaticResource StatusIdle}"/>
     <SolidColorBrush x:Key="StatusArchivedBrush" Color="{StaticResource StatusArchived}"/>
@@ -61,6 +64,7 @@
     <SolidColorBrush x:Key="SurfacePressedBrush" Color="{StaticResource SurfacePressed}"/>
     <SolidColorBrush x:Key="SurfaceBorderBrush" Color="{StaticResource SurfaceBorder}"/>
     <SolidColorBrush x:Key="SurfaceDividerBrush" Color="{StaticResource SurfaceDivider}"/>
+    <SolidColorBrush x:Key="SurfaceCodeBrush" Color="{StaticResource SurfaceCode}"/>
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimary}"/>
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondary}"/>
     <SolidColorBrush x:Key="TextMutedBrush" Color="{StaticResource TextMuted}"/>
@@ -72,6 +76,10 @@
     <x:Double x:Key="FontSizeSmall">11</x:Double>
     <x:Double x:Key="FontSizeNormal">13</x:Double>
     <x:Double x:Key="FontSizeSectionHeader">14</x:Double>
+    <!-- markdown-render：标题字号层级 -->
+    <x:Double x:Key="FontSizeH1">20</x:Double>
+    <x:Double x:Key="FontSizeH2">17</x:Double>
+    <x:Double x:Key="FontSizeH3">15</x:Double>
 
     <!-- ═══════════════════════════════════════════════════════════
          Spacing（间距）

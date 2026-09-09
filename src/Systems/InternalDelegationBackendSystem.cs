@@ -1,12 +1,14 @@
 using System.Text.Json;
 
+using Orange.Ams.Handles;
+
 namespace Orange.Ams;
 
 /// <summary>
 /// 内部委托后端 System--同 agent 内 role 切换执行委托。
 /// 实现 IDelegationBackendSystem 接口，执行流程：
 /// 记录原 RoleId -> 格式化委托 -> 创建被委托侧上下文模块 -> await 汇报 -> 移除上下文模块 -> handle.SetReport。
-/// 不创建子 Agent，不投递 RoleSwitchSignal（切目标由触发 tool 投递，切回由 SubmitReport 投递）。
+/// 不创建子 Agent（切目标/切回均为工具/恢复路径的 SwitchRole 同步副作用，R9）。
 /// </summary>
 public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBackendSystem
 {
@@ -20,17 +22,21 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
 
     /// <summary>
     /// 执行内部委托：记录原 RoleId -> 创建被委托侧上下文模块 -> await ReportTcs -> 清理 -> SetReport。
-    /// 不投递 RoleSwitchSignal（切目标由触发 tool 投递，切回由 SubmitReport 投递）。
+    /// 切目标由触发工具、切回由 SubmitReport 的 SwitchRole 同步副作用承担（R9）。
     /// </summary>
-    public async Task ExecuteAsync(DelegationHandle handle)
+    public async Task ExecuteAsync(AgentHandle handle)
     {
         ArgumentNullException.ThrowIfNull(handle);
+
+        // 双层初始化阶段 2（QB7/S7）：流程激活，状态 → Running（中止经流程中止门户 AbortCurrentStepAsync，S6）
+        handle.Initialize();
+        handle.OnStart();
 
         InternalDelegationContextModule? contextModule = null;
         try
         {
             // 1. 记录原 RoleId--仅在工具未同步设置时回退（兼容旧路径）
-            // RequestContextCompression/RequestInternalDelegation 已在 PostSignal 前同步设置 OriginRoleId，
+            // RequestContextMaintenance/RequestInternalDelegation 已在切 role 前同步设置 OriginRoleId，
             // 消除了 Task.Run 竞态。此处仅作为兜底。
             if (string.IsNullOrEmpty(Module.OriginRoleId))
                 Module.OriginRoleId = TryExtractOriginRoleId(Module.DelegationJson)
@@ -47,7 +53,6 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
             // 4. 注册到 Owner agent
             contextModule.Register(Owner);
             Owner.ContextManager!.RegisterContributor(contextModule);
-            Owner.ToolRegistry!.RegisterVisibilityContributor(contextModule);
 
             // 5. 标记执行中
             Module.IsActive = true;
@@ -63,31 +68,29 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
             // 7. 标记完成
             Module.IsActive = false;
 
-            // 7b. ContextCompression 委托完成后清理 CompressionRole 记录
-            // 物理删除所有 OwnerRoleId=="CompressionRole" 的 ParseResultEntry（含 SubmitReport 调用记录）。
-            // 使下次 CompressionRole 运行时仅看到对话历史和投影，不看到上次压缩的操作过程。
+            // 7b. ContextMaintenance 委托完成后清理 ContextManagerRole 记录
+            // 物理删除所有 OwnerRoleId=="ContextManagerRole" 的 ParseResultEntry（含 SubmitReport 调用记录）。
+            // 使下次 ContextManagerRole 运行时仅看到对话历史和投影，不看到上次上下文维护的操作过程。
             // 竞态说明：SubmitReport 的 ToolResultRecord 可能在清理后写入 orphan entry，
             // 但 SetToolResult 只更新内部字典不重新加入列表，不进入上下文构建，无害。
-            if (Module.DelegationTypeId == "ContextCompression")
+            if (Module.DelegationTypeId == "ContextMaintenance")
             {
-                Owner.Conversation?.RemoveEntriesByOwnerRoleId("CompressionRole");
+                Owner.Conversation?.RemoveEntriesByOwnerRoleId("ContextManagerRole");
             }
 
             // 8. 移除 contextModule
             CleanupContextModule(contextModule);
 
-            // 9. 注销后端模块的上下文贡献--防止 HasReport=true 后持续向 delegation section 注入汇报，
-            // 导致压缩汇报泄漏到其他阶段（如 Phase 3 执行阶段）
-            CleanupBackendModule();
-
-            // 10. 归还控制权
+            // 9. 归还控制权
+            // 后端模块保留上下文贡献：原 role 切换回来后，DelegationBackendModule.Build()
+            // 在 HasReport=true 时向 delegation section 注入汇报，原 role 可见汇报。
+            // 汇报/委托内容的隔离由框架委托-汇报可见性机制保证，无需注销贡献。
             handle.SetReport(report);
         }
         catch (OperationCanceledException)
         {
             Module.IsActive = false;
             CleanupContextModule(contextModule);
-            CleanupBackendModule();
             Module.WriteReport("Failure",
                 """{"error":"internal_delegation_canceled","summary":"内部委托被中断"}""");
             handle.SetReport(new Report("Failure", Module.ReportJson!));
@@ -96,7 +99,6 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
         {
             Module.IsActive = false;
             CleanupContextModule(contextModule);
-            CleanupBackendModule();
             var errorJson = JsonSerializer.Serialize(new { error = ex.Message, summary = "内部委托执行异常" });
             Module.WriteReport("Failure", errorJson);
             handle.SetReport(new Report("Failure", errorJson));
@@ -120,7 +122,7 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
     }
 
     /// <summary>唤醒--内部委托无 ChildArchiveId，唤醒语义待后续。</summary>
-    public Task ReactivateAsync(DelegationHandle newHandle, string mode, string? content)
+    public Task ReactivateAsync(AgentHandle newHandle, string mode, string? content)
     {
         throw new NotSupportedException("内部委托后端不支持唤醒（无子 Agent 存档）");
     }
@@ -129,7 +131,7 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
     /// 读档重建--从存档恢复后端状态。
     /// 重建 contextModule 的 BackendModule 引用 + 按 IsActive 决定切回原 role 或返回已存汇报。
     /// </summary>
-    public Task RestoreAsync(DelegationHandle handle)
+    public Task RestoreAsync(AgentHandle handle, AgentArchiveMetadata? archiveMeta = null)
     {
         ArgumentNullException.ThrowIfNull(handle);
 
@@ -143,10 +145,9 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
             // 执行中归档（当前 role=目标 role）-> 切回原 role + 清理 contextModule + SetReport(Failure)
             Module.IsActive = false;
             CleanupContextModule(contextModule);
-            CleanupBackendModule();
 
             if (!string.IsNullOrEmpty(Module.OriginRoleId))
-                Owner.AgentFlow?.PostSignal(new RoleSwitchSignal(Module.OriginRoleId));
+                Owner.Role?.RoleSwitchSystem?.SwitchRole(Module.OriginRoleId); // R9：工具/恢复路径同步副作用，无 RoleSwitchSignal
 
             Module.WriteReport("Failure",
                 """{"error":"internal_delegation_interrupted","summary":"内部委托因运行时中断未完成"}""");
@@ -181,30 +182,7 @@ public sealed class InternalDelegationBackendSystem : SystemBase, IDelegationBac
         try
         {
             Owner.ContextManager?.UnregisterContributor(contextModule);
-            Owner.ToolRegistry?.UnregisterVisibilityContributor(contextModule);
             Owner.RemoveModule(contextModule);
-        }
-        catch
-        {
-            // 清理失败不阻塞
-        }
-    }
-
-    /// <summary>
-    /// 注销后端模块的上下文贡献 + 工具可见性贡献。
-    /// 内部委托完成后，后端模块的 Build() 会因 HasReport=true 持续向 delegation section 注入汇报，
-    /// 导致压缩汇报泄漏到其他阶段。注销后阻止注入。
-    /// 模块仍保留在 DelegationHandlerModule._backends 中供归档使用，不从容器移除。
-    /// </summary>
-    private void CleanupBackendModule()
-    {
-        if (Owner.IsDestroyed)
-            return;
-
-        try
-        {
-            Owner.ContextManager?.UnregisterContributor(Module);
-            Owner.ToolRegistry?.UnregisterVisibilityContributor(Module);
         }
         catch
         {

@@ -8,7 +8,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 设计思路在 role PromptText 直接注入；本工具只承载代码规范与示例（含元工具协议）。
 /// 发布后不依赖工作区 docs 文档（Q13=a：注入工具为唯一文档来源）。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("dev-guide")]
 public static class ToolDevGuideTools
 {
     /// <summary>
@@ -146,19 +146,19 @@ public static class ToolDevGuideTools
 
         ## 7. 元工具协议（CreateTool / LoadToolPackage）
 
-        ### 7.1 ams_CreateTool(packageId, toolId, source, tags?)
+        ### 7.1 package_CreateTool(packageId, toolId, source, tags?)
         - 源码字符串入参；创建时**编译校验**（语法/引用错误当场回传修正）
         - **一个 .csx = 一个 tool**；toolId 必须与参数一致且唯一（全名 `packageId_toolId` 匹配）
         - 只在新建 tool 时调用一次；编译通过后元数据与源码落盘 `.ams/packages/{packageId}/`（packageId 不存在自动建包）
         - 不注册执行逻辑（注册由 LoadToolPackage 完成）
 
-        ### 7.2 ams_LoadToolPackage(packageId)
+        ### 7.2 package_LoadToolPackage(packageId)
         - **事务性重载**：预加载全部 → 全成功才提交；任一失败整体中止、保留旧版
         - **加载即可见**（无需显式启用）；错误原文最多透传 5 条
         - 每个 agent 加载时单独编译
 
         ### 7.3 后续编辑（R11 硬盘编辑路径）
-        - 工具创建后如需修改：用 `WriteFile`/`ReplaceInFile` 直接编辑 .csx，再 `ams_LoadToolPackage` 重载生效（不再调用 CreateTool）
+        - 工具创建后如需修改：用 `WriteFile`/`ReplaceInFile` 直接编辑 .csx，再 `package_LoadToolPackage` 重载生效（不再调用 CreateTool）
 
         ### 7.4 包磁盘协议
         - 包持久化于 `{WorkspaceRoot}/.ams/packages/{packageId}/`：`package.json`（tool 元数据列表 + 包元数据）+ 每 tool 源文件（.csx）

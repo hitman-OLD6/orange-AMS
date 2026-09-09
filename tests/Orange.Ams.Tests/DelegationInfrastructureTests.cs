@@ -85,7 +85,7 @@ public class DelegationInfrastructureTests : IDisposable
     {
         var parentAgent = TestAgentFactory.Create();
         var linkedCts = new CancellationTokenSource();
-        var module = new DelegationModule(parentAgent.DelegationHandler!, "TestDelegation", "委托内容", linkedCts);
+        var module = new DelegationModule("test-del", "TestDelegation", "委托内容", linkedCts, parentAgent.Id);
 
         Assert.Equal(parentAgent.Id, module.ParentAgentId);
         Assert.Equal("委托内容", module.FormattedDelegation);
@@ -99,7 +99,7 @@ public class DelegationInfrastructureTests : IDisposable
     {
         var parentAgent = TestAgentFactory.Create();
         var linkedCts = new CancellationTokenSource();
-        var module = new DelegationModule(parentAgent.DelegationHandler!, "TestDelegation", "委托内容", linkedCts);
+        var module = new DelegationModule("test-del", "TestDelegation", "委托内容", linkedCts, parentAgent.Id);
         module.Register(parentAgent);
 
         parentAgent.Destroy();

@@ -11,13 +11,12 @@ namespace Orange.Ams;
 /// 询问-解答记录模块——子 Agent 侧普通模块，询问-解答交互的权威数据容器。
 /// 内部以 InquiryAnswerEntry 列表为权威源（每条为"询问 JSON + 解答 JSON"对），
 /// AnswerState 状态（Empty/Inquiring/Answered/Closed）为派生门面。
-/// 实现 IContextContributor（→ "goal" section，注入询问-解答历史）+
-/// IToolVisibilityContributor（Answered→CloseInquiry 可见性，白名单叠加）。
+/// 实现 IContextContributor（→ "goal" section，注入询问-解答历史）。
 /// 归档序列化：持久化 entries + isClosed + childArchiveId。
-/// 注册：SubmitInquiry 工具首次调用时 new + Register + RegisterContributor + RegisterVisibilityContributor。
+/// 注册：SubmitInquiry 工具首次调用时 new + Register + RegisterContributor。
 /// </summary>
 [ContextContributor(125)]
-public sealed class AnswerModule : ModuleBase, IContextContributor, IToolVisibilityContributor
+public sealed class AnswerModule : ModuleBase, IContextContributor
 {
     /// <summary>询问-解答条目——询问 JSON + 解答 JSON 对（解答未到为 null）。</summary>
     public sealed record InquiryAnswerEntry(string InquiryId, string InquiryJson, string? AnswerJson, string SchemaType);
@@ -127,16 +126,6 @@ public sealed class AnswerModule : ModuleBase, IContextContributor, IToolVisibil
         var entry = new SingleMessageEntry(buildId + "#answer-entry", message);
         operations.Add(new InjectOperation("goal", entry));
         return operations;
-    }
-
-    // ===== 工具可见性贡献 =====
-
-    /// <summary>Answered 状态贡献 CloseInquiry 可见性（白名单叠加模型下空集=弃权）。</summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        return State == AnswerState.Answered
-            ? new[] { "CloseInquiry" }
-            : Array.Empty<string>();
     }
 
     // ===== 归档序列化 =====

@@ -8,7 +8,7 @@ using Orange.Ams.AiService;
 /// </summary>
 public sealed class AiServiceSelectionSystem(AiServiceModule host, Agent owner) : SystemBase(host, owner)
 {
-    /// <summary>从 Agent 的 Role/Id + AiRequest 消息文本量构造选择参数。</summary>
+    /// <summary>从 Agent 的 Role/Id + AiRequest 消息文本量构造选择参数（含关键词 + 缓存优先）。</summary>
     public AiRequestContext BuildContext(AiRequest request)
     {
         var roleId = Owner.Role?.RoleId ?? throw new InvalidOperationException("RoleModule 未初始化");
@@ -28,7 +28,12 @@ public sealed class AiServiceSelectionSystem(AiServiceModule host, Agent owner) 
                 requiredModalities = roleModalities;
         }
 
-        return new AiRequestContext(roleId, agentId, textVolume, requiredModalities);
+        // 关键词 + 缓存优先：来自 RoleDefinition（默认性价比 / false）
+        var roleDef = Owner.Role?.RoleDefinition;
+        var keyword = roleDef?.Keyword ?? RoutingKeyword.Value;
+        var cachePreferring = roleDef?.CachePreferring ?? false;
+
+        return new AiRequestContext(roleId, agentId, textVolume, requiredModalities, keyword, cachePreferring);
     }
 
     /// <summary>计算 AiRequest 中所有消息的所有 Fragment 内容字符数总和。</summary>

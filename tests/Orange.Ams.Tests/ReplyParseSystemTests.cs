@@ -1,6 +1,7 @@
 using Orange.Ams.AiService;
 using Orange.Ams.Context;
 using Orange.Ams.Context.Records;
+using Orange.Ams.Handles;
 using Orange.Ams.Serialization;
 using Orange.Ams.Tests.TestHelpers;
 using Orange.Ams.Tools;
@@ -44,6 +45,7 @@ public class ReplyParseSystemTests
             new ArchiveModule(new InMemoryArchiveStore()),
             new AgentFlowModule());
         var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
         return agent;
     }
 

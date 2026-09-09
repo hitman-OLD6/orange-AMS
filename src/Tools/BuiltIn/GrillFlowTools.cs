@@ -1,5 +1,6 @@
 ﻿using Orange.Ams.Context;
 using Orange.Ams.Context.Records;
+using Orange.Ams.Handles;
 using Orange.Ams.Tools;
 using System.IO;
 
@@ -14,12 +15,9 @@ namespace Orange.Ams;
 /// CONTEXT 包装工具（Role 白名单控制可见性）：WriteContext / WriteContextMap / AppendContext / AppendContextMap / ReplaceInContext / ReplaceInContextMap。
 /// 文档编辑已移除--agent 使用标准文件工具（WriteFile/ReplaceInFile/OpenFileWindow）操作需求文档。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("grill")]
 public static class GrillFlowTools
 {
-    /// <summary>CONTEXT 文件服务（无状态，静态单例）。</summary>
-    private static readonly ContextFileService s_contextService = new();
-
     // ═══════════════════════════════════════════
     //  子 agent 工具（GrillDelegationModule 贡献可见性）
     // ═══════════════════════════════════════════
@@ -31,6 +29,7 @@ public static class GrillFlowTools
     [ToolFunction("向临时父（GrillAnswererRole）提问并阻塞等待回答。多轮复用同一临时父。", TimeoutSeconds = 840)]
     public static async Task<ToolResult> AskQuestion(
         [ToolParameter("提问内容（具体、引用委托字段或代码位置） 注意：解答方只能看见本参数里的内容")] string question,
+        [ToolParameter("归属委托 ID（主 agent 持多个 grill 委托时指定对齐哪个槽，可空；单委托可省略）")] string? delegationId = null,
         ToolCallContext context = null!,
         CancellationToken ct = default)
     {
@@ -38,6 +37,29 @@ public static class GrillFlowTools
             return ToolResult.Error(context.ToolCallId, "缺少参数: question");
 
         var agent = context.Agent;
+
+        // 主 agent 间委托 grill 对齐分支（B 本体提问，Q6a=i，2026-08-24）：
+        // 主 agent 持未对齐 grill 槽（UseGrill 且 RequirementDocPath 空）时走 MainAgentGrillModule 信号机制。
+        if (agent.IsMainAgent && agent.GetModule<MainAgentGrillModule>() is { } mainGrill)
+        {
+            var dm = agent.GetModule<DelegationModule>();
+            var pendingGrill = dm?.GetSlots().Any(s => !s.HasReport && s.UseGrill && s.RequirementDocPath is null) == true;
+            if (pendingGrill)
+                return await mainGrill.AskQuestionAsync(question, delegationId, context.ToolCallId, ct).ConfigureAwait(false);
+        }
+
+        // 主 agent 间委托 grill 验收分支（验收方 A'' 质询受审汇报者 B'，2026-08-24）：
+        // 验收方持 ReviewerContextModule，经其定位目标主 agent 的 MainAgentGrillModule。
+        if (agent.GetModule<ReviewerContextModule>() is { } reviewerContext)
+        {
+            var target = AgentRegistry.Get(reviewerContext.TargetMainAgentId);
+            if (target is null || target.IsDestroyed)
+                return ToolResult.Error(context.ToolCallId, "目标主 agent 不存在或已销毁，无法质询");
+            var grill = target.GetModule<MainAgentGrillModule>();
+            if (grill is null)
+                return ToolResult.Error(context.ToolCallId, "目标主 agent 缺少 MainAgentGrillModule，无法质询");
+            return await grill.AskDefenderQuestionAsync(question, agent.Id, context.ToolCallId, ct).ConfigureAwait(false);
+        }
 
         var grillDelegation = agent.GetModule<GrillDelegationModule>();
         if (grillDelegation is null)
@@ -52,6 +74,9 @@ public static class GrillFlowTools
         {
             // 强制切换到实现阶段（跳过需求文档非空检查--硬限制优先）
             agent.Role!.SwitchRole(grillDelegation.BoundRoleId);
+            // 树快照 role 显示名陈旧修复：SwitchRole 后 _activeRoots 持久节点未重建，
+            // DisplayName 仍为旧 RoleId（GrillAlignerRole）。触发树刷新修正（同 ArchiveSystem 唤醒路径）。
+            AgentRegistry.RequestTreeRefresh();
             grillDelegation.Phase = GrillPhase.Implementation;
 
             // 销毁临时父（若存在）
@@ -101,9 +126,8 @@ public static class GrillFlowTools
         answerer.AnswerSignal = signal;
         answerer.ChildAgentId = agent.Id.ToString();
 
-        // 向临时父投递提问（用 PostSignal 绕过 SubmitUserInput 的 IsFlowIdle 守卫，
-        // 确保即使临时父在 AnswerComplete 后的额外轮次中忙碌，提问也不会被丢弃）
-        tempParent.AgentFlow!.PostSignal(new UserInputSignal(question));
+        // 向临时父投递提问（QI21=a：经系统注入门户 SubmitSystemInput——忙碌时暂存不丢，回 WaitInputStep 冲洗）
+        tempParent.AgentFlow!.SubmitSystemInput(question);
 
         // await 配对信号（内部 12 分钟超时，独立于 ToolExecutionSystem 的超时）
         // 内部超时 < ToolExecutionSystem 超时（840s），确保内部先触发，留出清理时间
@@ -163,6 +187,15 @@ public static class GrillFlowTools
         // 先更新 Phase 确保 GetVisibleTools 切换后立即返回 Implementation 阶段工具
         grillDelegation.Phase = GrillPhase.Implementation;
         agent.Role!.SwitchRole(grillDelegation.BoundRoleId);
+        // 树快照 role 显示名陈旧修复：SwitchRole 后 _activeRoots 持久节点未重建，
+        // DisplayName 仍为旧 RoleId（GrillAlignerRole）。触发树刷新修正（同 ArchiveSystem 唤醒路径）。
+        AgentRegistry.RequestTreeRefresh();
+
+        // 销毁临时父（R1：进入实现阶段即销毁，与后续指令注入/对话清空解耦——
+        // 切 Role 后立即销毁，保证即使后续步骤异常临时父也已释放、树中节点消失）。
+        // 销毁触发 Unregister → RebuildActiveTree（含新 Role 名），上方 RequestTreeRefresh 幂等冗余保留。
+        var grillBackend = agent.GetModules<GrillBackendModule>().FirstOrDefault();
+        grillBackend?.GetSystem<GrillBackendSystem>()?.DestroyTempParent();
 
         // 启用指令模块（对齐阶段为 None，实现阶段需要完整指令）
         agent.GetModule<InstructionModule>()!.InjectionMode = InjectionMode.Full;
@@ -183,12 +216,41 @@ public static class GrillFlowTools
                 "如果任务无法完成（失败/能力不足/不可行），调用 SubmitReport 提交 Failure/CapabilityGap/Impossible 失败汇报（直接提交不验收）。",
                 DateTime.UtcNow)));
 
-        // 销毁临时父
-        var grillBackend = agent.GetModules<GrillBackendModule>().FirstOrDefault();
-        grillBackend?.GetSystem<GrillBackendSystem>()?.DestroyTempParent();
-
         return ToolResult.Success(context.ToolCallId,
             $$"""{"phase":"implementation","role_id":"{{grillDelegation.BoundRoleId}}"}""");
+    }
+
+    /// <summary>
+    /// 主 agent 间委托 grill 对齐完成——客观守门（需求文档非空）→ 写槽 RequirementDocPath → 销毁临时父。
+    /// 主 agent 本体（持未对齐 grill 槽）调用。
+    /// </summary>
+    [ToolFunction("主 agent 委托 grill 对齐完成：客观守门（需求文档非空）→ 写需求文档路径到委托槽 → 销毁临时父。主 agent 对齐中调用；skip=true 跳过对齐降级为直接执行（委托者不可达时）。")]
+    public static ToolResult CompleteAlignment(
+        [ToolParameter("归属委托 ID（主 agent 持多个 grill 委托时指定，可空；单委托可省略）")] string? delegationId = null,
+        [ToolParameter("是否跳过对齐（委托者不可达、无法克隆临时父时降级为直接执行不验收）。默认 false")] bool skip = false,
+        ToolCallContext context = null!)
+    {
+        var agent = context.Agent;
+
+        // 主 agent 间委托 grill 对齐完成分支（B 本体调用，2026-08-24）：守门 -> 写槽 RequirementDocPath -> 销毁临时父；
+        // skip=true 时跳过对齐降级为直接执行（严重 #4）。
+        if (agent.IsMainAgent && agent.GetModule<MainAgentGrillModule>() is { } mainGrill)
+        {
+            try
+            {
+                if (skip)
+                    mainGrill.SkipAlignment(delegationId);
+                else
+                    mainGrill.CompleteAlignment(delegationId: delegationId);
+            }
+            catch (Exception ex)
+            {
+                return ToolResult.Error(context.ToolCallId, ex.Message);
+            }
+            return ToolResult.Success(context.ToolCallId, """{"phase":"completed","aligned":true}""");
+        }
+
+        return ToolResult.Error(context.ToolCallId, "非主 agent 对齐中，无法调用 CompleteAlignment");
     }
 
     /// <summary>
@@ -275,21 +337,9 @@ public static class GrillFlowTools
         if (answerer.AnswerSignal.Task.IsCompleted)
             return ToolResult.Error(context.ToolCallId, "提问信号已解除--请勿重复调用 AnswerComplete，等待子 agent 的下一个提问");
 
-        // 不直接调 TrySetResult--注册层完成回调，在 LayerIdleSignal 投递后解除子 agent 阻塞。
-        // 这确保 LayerIdleSignal 先入 Channel，子 agent 的下一个 UserInputSignal 后入，
-        // 临时父先处理 LayerIdleSignal (->IDLE) 再处理 UserInputSignal (->accepted)。
-        if (context.LayerId is not null)
-        {
-            agent.ToolRegistry?.SetLayerAsync(context.LayerId, true);
-            var signal = answerer.AnswerSignal;
-            agent.ToolRegistry?.SetLayerCompletionCallback(context.LayerId,
-                () => signal?.TrySetResult(true));
-        }
-        else
-        {
-            // 无 LayerId（异常路径）--直接解除
-            answerer.AnswerSignal.TrySetResult(true);
-        }
+        // QI22：直接解除子 agent 阻塞（删 SetLayerAsync + SetLayerCompletionCallback 时序 hack——
+        // 步骤机下时序由 AskQuestion 工具内部 await 保证）
+        answerer.AnswerSignal.TrySetResult(true);
 
         return ToolResult.Success(context.ToolCallId, """{"completed":true}""");
     }
@@ -351,25 +401,20 @@ public static class GrillFlowTools
         if (dm is null)
             return ToolResult.Error(context.ToolCallId, "子 agent 无 DelegationModule");
 
-        var parentHandler = dm.ParentDelegationHandler;
-        DelegationBackendModule? backendModule = null;
-        if (parentHandler is not null)
-            backendModule = parentHandler.FindByChildAgentId(childAgent.Id);
-
-        if (backendModule is null)
-            return ToolResult.Error(context.ToolCallId, "未找到对应委托后端模块");
-
-        // 写汇报（原样确认）-> 解除子 agent 阻塞（Accepted）-> Cancel LinkedCts -> 销毁验收者
-        // 顺序关键：必须先设信号再 Cancel，否则 Cancel 可能先取消子的工具 ct，
-        // 导致 timeoutCts 取消 -> signal.TrySetCanceled() 成功 -> await 抛异常 -> catch 销毁正在执行 AcceptAndReport 的验收者
-        backendModule.WriteReport(pendingReportTypeId, pendingReportJson);
+        // 写汇报（原样确认，写子 agent 自己的 DelegationModule）-> 解除子 agent 阻塞（Accepted）-> 销毁验收者 -> Cancel LinkedCts
+        // 顺序关键：① TrySetResult 必须在 Cancel 之前（否则子工具 ct 取消经 timeoutCts 回调把 signal 置 Canceled，await 抛异常）；
+        // ② DestroyReviewer 必须在 Cancel 之前——否则 Cancel 触发子 agent OCE → 其句柄 DisposeInternal 时验收者句柄仍挂在
+        //    子 agent MainHandle 下，HandleTreeDictionary.RemoveChild 的「先子后父」检测抛 InvalidOperationException，
+        //    ExecuteAsync 落入 catch(Exception) 报 Failure，覆盖验收通过的 Success 汇报（问题3 根因）。
+        dm.WriteReport(pendingReportTypeId, pendingReportJson);
         reviewerModule.ReviewSignal.TrySetResult(ReviewResult.AcceptedResult);
-        dm.LinkedCts.Cancel();
 
-        // 清理 PendingReport + 销毁验收者（验收通过，不再需要）
+        // 清理 PendingReport + 销毁验收者（验收通过，不再需要；先释放验收者句柄再取消子 agent）
         grillBackend.PendingReportTypeId = null;
         grillBackend.PendingReportJson = null;
         grillBackend.GetSystem<GrillBackendSystem>()?.DestroyReviewer();
+
+        dm.LinkedCts.Cancel();
 
         var resultJson = System.Text.Json.JsonSerializer.Serialize(new { accepted = true, reportType = pendingReportTypeId });
         return ToolResult.Success(context.ToolCallId, resultJson);
@@ -380,7 +425,6 @@ public static class GrillFlowTools
     /// 信号 TrySetResult(Rejected(feedback)) 后销毁自身（每轮独立克隆，下一轮 SubmitReport 拦截时重建）。
     /// 子 agent 的 SubmitReport（TryInterceptReportAsync）await 返回后将 feedback 作为 ToolResult 内容返回，
     /// 经 ToolExecutionSystem 写入对话历史。
-    /// 不投递 UserInputSignal（子 agent 阻塞中 FlowState!=Idle 会被拒绝）。
     /// </summary>
     [ToolFunction("验收驳回，将修改建议反馈给子 agent。子 agent 收到反馈后继续修改并重新请求验收。")]
     public static ToolResult RejectWithFeedback(
@@ -432,152 +476,84 @@ public static class GrillFlowTools
     }
 
     // ═══════════════════════════════════════════
-    //  CONTEXT 包装工具（Role 白名单控制可见性）
+    //  主 agent 间委托 grill 验收方工具（ReviewerContextModule 持有，2026-08-24）
     // ═══════════════════════════════════════════
 
-    /// <summary>获取 CONTEXT 根路径（{workspaceRoot}/.ams/context/）。</summary>
-    private static string GetContextRoot(ToolCallContext context)
-    {
-        if (context.Agent.Config is null)
-            throw new InvalidOperationException("Agent.Config 为 null--agent 可能已被销毁");
-        var workspaceRoot = context.Agent.Config.WorkspaceRoot;
-        return Path.Combine(workspaceRoot, ".ams", "context");
-    }
-
     /// <summary>
-    /// 全写领域 CONTEXT.md。目录不存在时懒创建。
+    /// 主 agent 委托 grill 验收确认——原样确认目标主 agent 的汇报并路由回委托者（目标主 agent 不终止）。
+    /// 读目标主 agent MainAgentGrillModule 暂存的 PendingReport，写目标主 agent DelegationModule + 跨 AT 路由 + 销毁双克隆。
     /// </summary>
-    [ToolFunction("全写领域 CONTEXT.md（覆盖已有内容）。目录不存在时自动创建。")]
-    public static ToolResult WriteContext(
-        [ToolParameter("领域目录名（不含路径分隔符，如 grill-mode）")] string dirName,
-        [ToolParameter("CONTEXT.md 完整内容")] string content,
-        ToolCallContext context = null!)
+    [ToolFunction("主 agent 委托 grill 验收确认：原样确认目标主 agent 提交的汇报并路由回委托者（目标主 agent 不终止）。审查通过后调用。")]
+    public static ToolResult AcceptDelegationReport(ToolCallContext context = null!)
     {
-        if (string.IsNullOrWhiteSpace(dirName))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: dirName");
-        if (string.IsNullOrWhiteSpace(content))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: content");
+        var agent = context.Agent;
 
-        var contextRoot = GetContextRoot(context);
-        s_contextService.WriteContextMd(contextRoot, dirName, content);
+        var reviewerContext = agent.GetModule<ReviewerContextModule>();
+        if (reviewerContext is null)
+            return ToolResult.Error(context.ToolCallId, "非主 agent 委托验收方，无法调用 AcceptDelegationReport");
 
-        return ToolResult.Success(context.ToolCallId,
-            $$"""{"written":true,"dir":"{{dirName}}"}""");
-    }
+        var target = AgentRegistry.Get(reviewerContext.TargetMainAgentId);
+        if (target is null || target.IsDestroyed)
+            return ToolResult.Error(context.ToolCallId, "目标主 agent 不存在或已销毁");
 
-    /// <summary>
-    /// 全写 CONTEXT-MAP.md（覆盖已有内容）。仅 PlannerPlanningRole 可用。
-    /// </summary>
-    [ToolFunction("全写项目级 CONTEXT-MAP.md（覆盖已有内容）。仅项目规划者（PlannerPlanningRole）可用。")]
-    public static ToolResult WriteContextMap(
-        [ToolParameter("CONTEXT-MAP.md 完整内容")] string content,
-        ToolCallContext context = null!)
-    {
-        if (string.IsNullOrWhiteSpace(content))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: content");
-
-        var contextRoot = GetContextRoot(context);
-        s_contextService.WriteContextMap(contextRoot, content);
-
-        return ToolResult.Success(context.ToolCallId,
-            """{"written":true}""");
-    }
-
-    /// <summary>
-    /// 追加内容到领域 CONTEXT.md 末尾。目录不存在时懒创建。
-    /// </summary>
-    [ToolFunction("追加内容到领域 CONTEXT.md 末尾。目录不存在时自动创建。")]
-    public static ToolResult AppendContext(
-        [ToolParameter("领域目录名")] string dirName,
-        [ToolParameter("要追加的内容")] string content,
-        ToolCallContext context = null!)
-    {
-        if (string.IsNullOrWhiteSpace(dirName))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: dirName");
-        if (string.IsNullOrWhiteSpace(content))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: content");
-
-        var contextRoot = GetContextRoot(context);
-        s_contextService.AppendContextMd(contextRoot, dirName, content);
-
-        return ToolResult.Success(context.ToolCallId,
-            $$"""{"appended":true,"dir":"{{dirName}}"}""");
-    }
-
-    /// <summary>
-    /// 追加内容到 CONTEXT-MAP.md 末尾。
-    /// </summary>
-    [ToolFunction("追加内容到项目级 CONTEXT-MAP.md 末尾。")]
-    public static ToolResult AppendContextMap(
-        [ToolParameter("要追加的内容")] string content,
-        ToolCallContext context = null!)
-    {
-        if (string.IsNullOrWhiteSpace(content))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: content");
+        var grill = target.GetModule<MainAgentGrillModule>();
+        if (grill is null)
+            return ToolResult.Error(context.ToolCallId, "目标主 agent 缺少 MainAgentGrillModule");
 
         try
         {
-            var contextRoot = GetContextRoot(context);
-            s_contextService.AppendContextMap(contextRoot, content);
-            var filePath = Path.Combine(contextRoot, "CONTEXT-MAP.md");
-
-            return ToolResult.Success(context.ToolCallId,
-                $$"""{"appended":true,"path":"{{filePath.Replace("\\", "\\\\")}}"}""");
+            grill.AcceptReport();
         }
         catch (Exception ex)
         {
-            return ToolResult.Error(context.ToolCallId,
-                $"AppendContextMap 失败: {ex.GetType().Name}: {ex.Message}");
+            return ToolResult.Error(context.ToolCallId, ex.Message);
         }
+
+        return ToolResult.Success(context.ToolCallId, """{"accepted":true}""");
     }
 
     /// <summary>
-    /// 补丁替换领域 CONTEXT.md 中的文本。oldText 必须唯一匹配。
+    /// 主 agent 委托 grill 验收驳回——反馈异步注入目标主 agent（目标主 agent 空闲时重新处理）。
+    /// 清 PendingReport + 销毁双克隆 + SubmitSystemInput 注入反馈。
     /// </summary>
-    [ToolFunction("补丁替换领域 CONTEXT.md 中的文本。oldText 必须唯一匹配。")]
-    public static ToolResult ReplaceInContext(
-        [ToolParameter("领域目录名")] string dirName,
-        [ToolParameter("被替换的旧文本（必须唯一匹配）")] string oldText,
-        [ToolParameter("替换后的新文本")] string newText,
+    [ToolFunction("主 agent 委托 grill 验收驳回：将修改建议异步注入目标主 agent 上下文，目标主 agent 空闲时重新处理。")]
+    public static ToolResult RejectDelegationFeedback(
+        [ToolParameter("驳回原因和修改建议（具体引用需求条目和产物位置）")] string feedback,
         ToolCallContext context = null!)
     {
-        if (string.IsNullOrWhiteSpace(dirName))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: dirName");
-        if (string.IsNullOrWhiteSpace(oldText))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: oldText");
+        if (string.IsNullOrWhiteSpace(feedback))
+            return ToolResult.Error(context.ToolCallId, "缺少参数: feedback");
 
-        var contextRoot = GetContextRoot(context);
-        var (success, error) = s_contextService.ReplaceInContextMd(contextRoot, dirName, oldText, newText);
-        if (!success)
-            return ToolResult.Error(context.ToolCallId, error ?? "替换失败");
+        var agent = context.Agent;
 
-        return ToolResult.Success(context.ToolCallId,
-            $$"""{"replaced":true,"dir":"{{dirName}}"}""");
-    }
+        var reviewerContext = agent.GetModule<ReviewerContextModule>();
+        if (reviewerContext is null)
+            return ToolResult.Error(context.ToolCallId, "非主 agent 委托验收方，无法调用 RejectDelegationFeedback");
 
-    /// <summary>
-    /// 补丁替换 CONTEXT-MAP.md 中的文本。oldText 必须唯一匹配。
-    /// </summary>
-    [ToolFunction("补丁替换项目级 CONTEXT-MAP.md 中的文本。oldText 必须唯一匹配。")]
-    public static ToolResult ReplaceInContextMap(
-        [ToolParameter("被替换的旧文本（必须唯一匹配）")] string oldText,
-        [ToolParameter("替换后的新文本")] string newText,
-        ToolCallContext context = null!)
-    {
-        if (string.IsNullOrWhiteSpace(oldText))
-            return ToolResult.Error(context.ToolCallId, "缺少参数: oldText");
+        var target = AgentRegistry.Get(reviewerContext.TargetMainAgentId);
+        if (target is null || target.IsDestroyed)
+            return ToolResult.Error(context.ToolCallId, "目标主 agent 不存在或已销毁");
 
-        var contextRoot = GetContextRoot(context);
-        var (success, error) = s_contextService.ReplaceInContextMap(contextRoot, oldText, newText);
-        if (!success)
-            return ToolResult.Error(context.ToolCallId, error ?? "替换失败");
+        var grill = target.GetModule<MainAgentGrillModule>();
+        if (grill is null)
+            return ToolResult.Error(context.ToolCallId, "目标主 agent 缺少 MainAgentGrillModule");
 
-        return ToolResult.Success(context.ToolCallId,
-            """{"replaced":true}""");
+        try
+        {
+            grill.RejectReport(feedback);
+        }
+        catch (Exception ex)
+        {
+            return ToolResult.Error(context.ToolCallId, ex.Message);
+        }
+
+        return ToolResult.Success(context.ToolCallId, """{"rejected":true}""");
     }
 
     // ═══════════════════════════════════════════
     //  文档编辑已移除--agent 使用标准文件工具（WriteFile/ReplaceInFile/OpenFileWindow）操作文档。
     //  文档路径由 DocManagerModule.Build() 注入位置提示。
+    //  CONTEXT 工具（WriteContext/WriteContextMap/AppendContext/AppendContextMap/ReplaceInContext/ReplaceInContextMap）
+    //  已拆至 context 包（ContextTools，2026-08-09 工具包拆分）。
     // ═══════════════════════════════════════════
 }

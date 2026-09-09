@@ -1,5 +1,6 @@
 using System.Text;
 
+using Orange.Ams.Handles;
 using Orange.Ams.Tools;
 
 namespace Orange.Ams.Modules;
@@ -8,20 +9,11 @@ namespace Orange.Ams.Modules;
 /// 文件历史模块——常驻普通模块，承载文件编辑撤销机制（操作栈/预期状态/外来修改补丁/委托级撤销）。
 /// 框架每次文件操作（WriteFile/ReplaceInFile/DeleteFile）经 <see cref="ApplyOperation"/> 投递可逆原子操作类，
 /// 由 <see cref="FileOperationStore"/> 持久化到 .ams/file-ops/ 镜像（工作区级，跨 agent 共享）。
-/// 实现 IToolVisibilityContributor：有操作记录时贡献 UndoFileChange/ListFileOperations；
-/// 本 agent 存在活跃委托（GetBackends 非空）时叠加 UndoDelegation。
+/// 不再贡献工具可见性（ADR 0041：file-history 包工具由 Role 声明常驻，不适用状态调用报错）。
 /// OnDestroy 空实现——file-ops 为框架级持久历史，不随 agent 归档或销毁清理（Q8）。无归档读写、无 System。
 /// </summary>
-public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
+public sealed class FileHistoryModule : ModuleBase
 {
-    // ── 工具可见性名称（与 FileHistoryTools 的 [ToolFunction] 名称一致） ──
-    private const string UndoFileChangeTool = "ams_UndoFileChange";
-    private const string ListFileOperationsTool = "ams_ListFileOperations";
-    private const string UndoDelegationTool = "ams_UndoDelegation";
-    private const string BatchUndoTool = "ams_BatchUndo";
-    private const string UndoLastTool = "ams_UndoLast";
-    private const string RedoFileChangeTool = "RedoFileChange";
-    private const string RedoLastTool = "RedoLast";
 
     /// <summary>工作区级 file-ops 存储（静态单例，跨 agent 共享 per-file 锁，S-Q1）。</summary>
     private FileOperationStore Store => FileOperationStore.GetInstance(Owner!.Config!.WorkspaceRoot);
@@ -159,8 +151,8 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
         var messages = new List<string>();
 
         // 权限校验（S8）：recursive=false 保持现状（Q7 仅直接委托）；recursive=true 放宽为委托子树内任意 DelegationId
-        var backends = caller.DelegationHandler?.GetBackends() ?? [];
-        if (!backends.Any(b => string.Equals(b.DelegationId, delegationId, StringComparison.Ordinal)))
+        var handles = caller.DelegationHandler?.GetActiveDelegationHandles() ?? Array.Empty<AgentHandle>();
+        if (!handles.Any(h => string.Equals(h.HandleId, delegationId, StringComparison.Ordinal)))
         {
             if (!recursive)
             {
@@ -244,31 +236,31 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
 
     /// <summary>
     /// 收集目标委托的后代 DelegationId 集合（S8，递归，仅活跃委托树）。不含目标自身。
-    /// 沿目标后端的 ChildAgentId → AgentRegistry → 子 agent 的 GetBackends 递归至叶子。
-    /// 目标后端无子 agent（非 SubAgent 类型/已销毁）→ 空集合。
+    /// 沿目标句柄的 TargetAgentId → AgentRegistry → 子 agent 的活跃委托句柄递归至叶子。
+    /// 目标句柄无子 agent（非子 agent 委托/已销毁）→ 空集合。
     /// </summary>
     private static HashSet<string> CollectDescendantDelegationIds(string targetDelegationId, Agent caller)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         var visited = new HashSet<Guid>();
 
-        DelegationBackendModule? target = null;
-        foreach (var backend in caller.DelegationHandler?.GetBackends()
-                     ?? Enumerable.Empty<DelegationBackendModule>())
+        AgentHandle? targetHandle = null;
+        foreach (var handle in caller.DelegationHandler?.GetActiveDelegationHandles()
+                     ?? Array.Empty<AgentHandle>())
         {
-            if (string.Equals(backend.DelegationId, targetDelegationId, StringComparison.Ordinal))
+            if (string.Equals(handle.HandleId, targetDelegationId, StringComparison.Ordinal))
             {
-                target = backend;
+                targetHandle = handle;
                 break;
             }
         }
 
-        if (target is not SubAgentBackendModule rootSub)
+        if (targetHandle?.TargetAgentId is not Guid rootChildId)
             return result;
 
         var queue = new Queue<Guid>();
-        if (visited.Add(rootSub.ChildAgentId))
-            queue.Enqueue(rootSub.ChildAgentId);
+        if (visited.Add(rootChildId))
+            queue.Enqueue(rootChildId);
 
         while (queue.Count > 0)
         {
@@ -277,13 +269,13 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
             if (agent is null)
                 continue; // 活跃委托树边界（Q6a）
 
-            foreach (var backend in agent.DelegationHandler?.GetBackends()
-                         ?? Enumerable.Empty<DelegationBackendModule>())
+            foreach (var handle in agent.DelegationHandler?.GetActiveDelegationHandles()
+                         ?? Array.Empty<AgentHandle>())
             {
-                if (!string.IsNullOrEmpty(backend.DelegationId))
-                    result.Add(backend.DelegationId);
-                if (backend is SubAgentBackendModule sub && visited.Add(sub.ChildAgentId))
-                    queue.Enqueue(sub.ChildAgentId);
+                if (!string.IsNullOrEmpty(handle.HandleId))
+                    result.Add(handle.HandleId);
+                if (handle.TargetAgentId is Guid childId && visited.Add(childId))
+                    queue.Enqueue(childId);
             }
         }
 
@@ -703,18 +695,14 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
 
     /// <summary>
     /// 解析当前 agent 的委托 ID（用于文件操作标记归属）。
-    /// 子 agent 被父 agent 委托时，其 DelegationModule.ParentDelegationHandler
-    /// 能按 ChildAgentId 查到对应后端模块，取其 DelegationId（string）。
+    /// 子 agent 的 DelegationModule 自持 DelegationId（Q10 裁定 a），直接自取。
     /// 非委托子 agent 或无委托关系 → null。
     /// </summary>
     public static string? ResolveCurrentDelegationId(Agent agent)
     {
         ArgumentNullException.ThrowIfNull(agent);
         var delegation = agent.GetModule<DelegationModule>();
-        if (delegation is null)
-            return null;
-        var backend = delegation.ParentDelegationHandler?.FindByChildAgentId(agent.Id);
-        return backend?.DelegationId;
+        return delegation?.DelegationId;
     }
 
     /// <summary>
@@ -735,16 +723,16 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
         while (queue.Count > 0)
         {
             var agent = queue.Dequeue();
-            var backends = agent.DelegationHandler?.GetBackends()
-                           ?? Enumerable.Empty<DelegationBackendModule>();
-            foreach (var backend in backends)
+            var handles = agent.DelegationHandler?.GetActiveDelegationHandles()
+                           ?? Array.Empty<AgentHandle>();
+            foreach (var handle in handles)
             {
-                if (!string.IsNullOrEmpty(backend.DelegationId))
-                    delegationIds.Add(backend.DelegationId);
+                if (!string.IsNullOrEmpty(handle.HandleId))
+                    delegationIds.Add(handle.HandleId);
 
-                if (backend is SubAgentBackendModule sub && visited.Add(sub.ChildAgentId))
+                if (handle.TargetAgentId is Guid childId && visited.Add(childId))
                 {
-                    var child = AgentRegistry.Get(sub.ChildAgentId);
+                    var child = AgentRegistry.Get(childId);
                     if (child is not null)
                     {
                         agentIds.Add(child.Id.ToString("N"));
@@ -755,41 +743,6 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
         }
 
         return (agentIds, delegationIds);
-    }
-
-    // ═══════════════════════════════════════════
-    //  IToolVisibilityContributor（S-Q5 三态规则）
-    // ═══════════════════════════════════════════
-
-    /// <summary>
-    /// 可见性门控（S12）：有操作记录 → {UndoFileChange, ListFileOperations, BatchUndo, UndoLast}；
-    /// 有记录且存在 redo → +{RedoFileChange, RedoLast}；有活跃委托 → +{UndoDelegation}；均无 → 空集（弃权）。
-    /// </summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        var tools = new HashSet<string>(StringComparer.Ordinal);
-
-        var hasRecords = Store.EnumeratePaths().Any();
-        if (hasRecords)
-        {
-            tools.Add(UndoFileChangeTool);
-            tools.Add(ListFileOperationsTool);
-            tools.Add(BatchUndoTool);
-            tools.Add(UndoLastTool);
-
-            if (Store.HasAnyRedo())
-            {
-                tools.Add(RedoFileChangeTool);
-                tools.Add(RedoLastTool);
-            }
-        }
-
-        if (Owner?.DelegationHandler?.GetBackends().Count > 0)
-        {
-            tools.Add(UndoDelegationTool);
-        }
-
-        return tools;
     }
 
     // ═══════════════════════════════════════════
@@ -839,13 +792,13 @@ public sealed class FileHistoryModule : ModuleBase, IToolVisibilityContributor
     /// <summary>ToolName 降级推导：Type → 来源工具名（旧镜像无 ToolName 字段时使用）。</summary>
     private static string DeriveToolName(OperationType type) => type switch
     {
-        OperationType.Write => "basis_WriteFile",
-        OperationType.Replace => "basis_ReplaceInFile",
-        OperationType.Delete => "basis_DeleteFile",
+        OperationType.Write => "file-op_WriteFile",
+        OperationType.Replace => "file-op_ReplaceInFile",
+        OperationType.Delete => "file-op_DeleteFile",
         OperationType.ExternalPatch => "ExternalPatch",
-        OperationType.UndoWrite => "basis_WriteFile",
-        OperationType.UndoReplace => "basis_ReplaceInFile",
-        OperationType.UndoDelete => "basis_DeleteFile",
+        OperationType.UndoWrite => "file-op_WriteFile",
+        OperationType.UndoReplace => "file-op_ReplaceInFile",
+        OperationType.UndoDelete => "file-op_DeleteFile",
         OperationType.UndoExternalPatch => "ExternalPatch",
         _ => type.ToString(),
     };

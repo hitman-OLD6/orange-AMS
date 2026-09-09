@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>wc</AssemblyName>
+    <RootNamespace>Wc</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 排除嵌套的测试工程源码，避免被主工程默认编译项（**/*.cs）拾取 -->
+    <Compile Remove="wc.Tests\**" />
+    <EmbeddedResource Remove="wc.Tests\**" />
+    <None Remove="wc.Tests\**" />
+  </ItemGroup>
+
+</Project>

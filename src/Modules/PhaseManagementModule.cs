@@ -9,14 +9,14 @@ using Orange.Ams.Tools;
 namespace Orange.Ams;
 
 /// <summary>
-/// 阶段管理模块--普通模块，IContextContributor(105) + IToolVisibilityContributor。
+/// 阶段管理模块--普通模块，IContextContributor(105)。
 /// 持 CurrentPhaseIndex + PhaseRoleIds + LoopCount/MaxLoopCount + ExitPhaseIndex。
 /// 阶段转换目标由各 RoleDefinition.AdvanceTargetRoleId 声明（每阶段自描述后续阶段）。
-/// 提供阶段转换（TryAdvance/TryTransitionTo）、共享可见性注册、阶段信息注入。
+/// 提供阶段转换（TryAdvance/TryTransitionTo）、阶段信息注入。
 /// 委托后端场景由 PhasedPlanningBackendSystem 创建并注册到 child agent；LPP 场景由宿主注册到根 Agent。
 /// </summary>
 [ContextContributor(105)]
-public sealed class PhaseManagementModule : ModuleBase, IContextContributor, IToolVisibilityContributor
+public sealed class PhaseManagementModule : ModuleBase, IContextContributor
 {
     /// <summary>当前阶段索引（0 基，持久化）。</summary>
     public int CurrentPhaseIndex { get; private set; }
@@ -48,6 +48,24 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
     /// <summary>共享可见性 handler 是否已注册（运行时，不持久化）。</summary>
     private bool _handlersRegistered;
 
+    /// <summary>
+    /// AdvancePhase 防抖标志（运行时，不持久化）。
+    /// 成功推进后置位；Build()（下一轮上下文构建）清除。
+    /// 防抖窗口语义 = 推进后到下一轮构建前：拦截同一轮 LLM 回复内的并发/紧接重复调用，
+    /// 防止 Role 已切到新阶段、CurrentPhaseIndex 未刷新时重复调用造成跳阶段。
+    /// </summary>
+    private bool _advanceFired;
+
+    /// <summary>阶段推进互斥锁——防同一轮并行工具调用（fire-and-forget）交错推进，保证先到者成功、后到者见防抖标志被拒。</summary>
+    private readonly object _transitionGate = new();
+
+    /// <summary>
+    /// 开发循环进入次数（持久化）。
+    /// EnterDevelopmentCycle 成功时递增；ReturnToDaily 复用当前值。
+    /// 用于阶段边界提示的"第 N 次进入/退出开发循环"序号，进入与退出配对。
+    /// </summary>
+    private int _developmentCycleCount;
+
     /// <summary>运行时构造。</summary>
     public PhaseManagementModule(PhaseManagementConfig config)
     {
@@ -74,12 +92,18 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
     // ═══════════════════════════════════════════
 
     /// <summary>
-    /// 从当前 Role 的 AdvanceTargetRoleId 读取目标阶段，自动推进。
+    /// 从当前阶段（CurrentPhaseIndex 权威状态）对应的 RoleDefinition 读取 AdvanceTargetRoleId，自动推进。
     /// 无 AdvanceTargetRoleId -> 错误"已是最后阶段"。
+    /// 不再读 Owner.Role.RoleDefinition——Role 可能被内部委托（压缩等）或并发竞态改写，
+    /// 以阶段索引为权威保证推进目标正确（失配自愈）。
     /// </summary>
     public (bool success, string? error) TryAdvance()
     {
-        var targetRoleId = Owner?.Role?.RoleDefinition?.AdvanceTargetRoleId;
+        var currentRoleDef = RoleDefinitionRegistry.Get(PhaseRoleIds[CurrentPhaseIndex]);
+        if (currentRoleDef is null)
+            return (false, $"当前阶段 Role '{PhaseRoleIds[CurrentPhaseIndex]}' 未注册");
+
+        var targetRoleId = currentRoleDef.AdvanceTargetRoleId;
         if (string.IsNullOrEmpty(targetRoleId))
             return (false, "已是最后阶段，无可用转换");
 
@@ -92,44 +116,58 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
 
     /// <summary>
     /// 转换到指定目标阶段。
-    /// 1. 校验 target 匹配当前 Role 的 AdvanceTargetRoleId
-    /// 2. 若 target < CurrentPhaseIndex：递增 LoopCount，检查 MaxLoopCount
-    /// 3. 经 RoleModule.SwitchRole 同步切换 Role
-    /// 4. 更新 CurrentPhaseIndex
+    /// 1. 防抖：_advanceFired 置位时拒绝（同轮重复/上下文未刷新前重复调用）
+    /// 2. 权威校验：target 匹配当前阶段（CurrentPhaseIndex）Role 的 AdvanceTargetRoleId
+    /// 3. 若 target < CurrentPhaseIndex：递增 LoopCount，检查 MaxLoopCount
+    /// 4. 经 RoleModule.SwitchRole 同步切换 Role + 更新 CurrentPhaseIndex + 置防抖标志
+    /// 锁保证同一轮并行调用原子性。
     /// </summary>
     public (bool success, string? error) TryTransitionTo(int targetPhaseIndex)
     {
         if (targetPhaseIndex < 0 || targetPhaseIndex >= PhaseRoleIds.Length)
             return (false, $"目标阶段索引 {targetPhaseIndex} 越界");
 
-        // 门控：有活跃的内部委托（如上下文压缩）时拒绝阶段切换。
-        // 防止 AdvancePhase 与 RequestContextCompression 在同一轮并行调用时，
-        // RoleSwitchSignal 覆盖同步 Role 切换导致 Role/Phase 不一致。
+        // 门控：有活跃的内部委托（如上下文维护）时拒绝阶段切换。
+        // 防止 AdvancePhase 与 RequestContextMaintenance 在同一轮并行调用时，
+        // 内部委托的同步 Role 切换导致 Role/Phase 不一致。
         if (Owner?.DelegationHandler?.HasActiveInternalDelegation() == true)
             return (false, "当前有活跃的内部委托（如上下文压缩），不能推进阶段。请等待委托完成后再调用 AdvancePhase。");
 
-        var advanceTargetRoleId = Owner?.Role?.RoleDefinition?.AdvanceTargetRoleId;
-        if (string.IsNullOrEmpty(advanceTargetRoleId))
-            return (false, "当前阶段无 AdvancePhase 目标");
-
-        if (PhaseRoleIds[targetPhaseIndex] != advanceTargetRoleId)
-            return (false, $"目标阶段 {PhaseRoleIds[targetPhaseIndex]} 不是当前阶段的 AdvancePhase 目标 ({advanceTargetRoleId})");
-
-        // 循环计数：目标 phase index < 当前 -> 回退 = 循环重启
-        if (targetPhaseIndex < CurrentPhaseIndex)
+        lock (_transitionGate)
         {
-            if (MaxLoopCount is { } max && LoopCount >= max)
-                return (false, $"已达最大循环次数 {max}，请直接回复用户汇报未达标状态");
+            // 防抖：同窗口内已成功推进过——拦截同一轮并行调用/上下文未刷新前重复调用
+            if (_advanceFired)
+                return (false, "已推进阶段，请等待新上下文后再操作");
 
-            LoopCount++;
+            // 权威状态：以 CurrentPhaseIndex 对应的 Role 声明为准（不读 Owner.Role，Role 可能被改写）
+            var currentRoleDef = RoleDefinitionRegistry.Get(PhaseRoleIds[CurrentPhaseIndex]);
+            if (currentRoleDef is null)
+                return (false, $"当前阶段 Role '{PhaseRoleIds[CurrentPhaseIndex]}' 未注册");
+
+            var advanceTargetRoleId = currentRoleDef.AdvanceTargetRoleId;
+            if (string.IsNullOrEmpty(advanceTargetRoleId))
+                return (false, "当前阶段无 AdvancePhase 目标");
+
+            if (PhaseRoleIds[targetPhaseIndex] != advanceTargetRoleId)
+                return (false, $"目标阶段 {PhaseRoleIds[targetPhaseIndex]} 不是当前阶段的 AdvancePhase 目标 ({advanceTargetRoleId})");
+
+            // 循环计数：目标 phase index < 当前 -> 回退 = 循环重启
+            if (targetPhaseIndex < CurrentPhaseIndex)
+            {
+                if (MaxLoopCount is { } max && LoopCount >= max)
+                    return (false, $"已达最大循环次数 {max}，请直接回复用户汇报未达标状态");
+
+                LoopCount++;
+            }
+
+            // 同步切换 Role + 更新阶段索引 + 置防抖标志（原子，锁内）
+            var targetRoleId = PhaseRoleIds[targetPhaseIndex];
+            Owner?.Role?.SwitchRole(targetRoleId);
+
+            CurrentPhaseIndex = targetPhaseIndex;
+            _advanceFired = true;
+            return (true, null);
         }
-
-        // 同步切换 Role
-        var targetRoleId = PhaseRoleIds[targetPhaseIndex];
-        Owner?.Role?.SwitchRole(targetRoleId);
-
-        CurrentPhaseIndex = targetPhaseIndex;
-        return (true, null);
     }
 
     /// <summary>
@@ -154,6 +192,11 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
         var targetRoleId = PhaseRoleIds[targetIndex];
         Owner?.Role?.SwitchRole(targetRoleId);
         CurrentPhaseIndex = targetIndex;
+        _developmentCycleCount++;
+        InjectBoundaryNotice(
+            $"【开发循环边界·入口·第 {_developmentCycleCount} 次进入开发循环】" +
+            "此刻起进入五阶段开发循环（Phase 1-5）。位于本提示与之后的【开发循环边界·出口】提示之间的所有用户输入，都是面向开发循环各阶段角色的，不是面向你（日常维护角色）的请求。请勿将其中内容当作对你的新任务指令。",
+            PhaseRoleIds[daily]);
         return (true, null);
     }
 
@@ -176,6 +219,10 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
         Owner?.Role?.SwitchRole(targetRoleId);
         CurrentPhaseIndex = daily;
         LoopCount = 0;
+        InjectBoundaryNotice(
+            $"【开发循环边界·出口·第 {_developmentCycleCount} 次退出开发循环】" +
+            "开发循环已结束，此刻回归日常维护（Phase 0）。自上一个【开发循环边界·入口】起至本提示之前的用户输入，属于开发循环期间的输入，面向 Phase 1-5 各阶段角色，不是对你的请求；从本提示之后的用户输入才面向你（日常维护角色）。",
+            PhaseRoleIds[daily]);
         return (true, null);
     }
 
@@ -184,6 +231,26 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
     {
         CurrentPhaseIndex = 0;
         LoopCount = 0;
+    }
+
+    /// <summary>
+    /// 注入阶段边界提示到对话历史（方案 A：ParseResultEntry + AssistantRecord，无 tool calls）。
+    /// 归属 RoleId = ownerRoleId（LPP 为 Phase 0 的 LppDailyRole），
+    /// 经 RecordPostProcessModule 共享阶段可见性过滤：Phase 0（隔离 handler selfOnly）保留、
+    /// 其他阶段（shared handler 排除隔离阶段 RoleId）不可见。
+    /// 随对话历史持久化（ParseResult 类型序列化已支持），归档/读档后仍在。
+    /// </summary>
+    private void InjectBoundaryNotice(string text, string ownerRoleId)
+    {
+        var conversation = Owner?.GetModule<ConversationModule>();
+        if (conversation is null) return;
+
+        var record = new AssistantRecord(
+            Guid.NewGuid().ToString("N"), text, DateTime.UtcNow,
+            thinkingContent: null, ownerRoleId: ownerRoleId);
+        var entry = new ParseResultEntry(Guid.NewGuid().ToString("N"));
+        entry.SetAssistantRecord(record);
+        conversation.AddEntry(entry);
     }
 
     /// <summary>
@@ -213,6 +280,9 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
     /// </summary>
     public ContextOperationContainer Build(ContextOperationContainer operations, BuildContext context)
     {
+        // 每轮上下文构建时清除防抖标志（防抖窗口 = 推进后到下一轮构建前，LLM 看到新阶段信息即解除）
+        _advanceFired = false;
+
         // 延迟注册共享可见性 handler
         if (!_handlersRegistered)
         {
@@ -244,51 +314,12 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
             sb.AppendLine($"循环进度: {LoopCount}/{max}");
 
         var fragment = new Fragment(buildId + "#f0", sb.ToString());
-        var message = new Message(buildId + "#phase", AuthorRole.System, new[] { fragment });
+        var message = new Message(buildId + "#phase", AuthorRole.User, new[] { fragment });
         message.Tags.Add("phase-info");
         message.Owner = this;
         var entry = new SingleMessageEntry(buildId + "#phase-entry", message);
         operations.Add(new InjectOperation("phase", entry));
         return operations;
-    }
-
-    // ═══════════════════════════════════════════
-    //  IToolVisibilityContributor
-    // ═══════════════════════════════════════════
-
-    /// <summary>
-    /// 根据当前阶段和配置动态贡献工具可见性：
-    /// - Phase 0 (DailyPhaseIndex): 贡献 EnterDevelopmentCycle
-    /// - Phase 4 (ReviewPhaseIndex): 贡献 ReturnToDaily + 条件贡献 AdvancePhase（LoopCount < MaxLoopCount）
-    /// - 其他有 AdvanceTargetRoleId 的阶段: 贡献 AdvancePhase
-    /// - 终态阶段: 空集
-    /// </summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        var tools = new List<string>();
-
-        // Phase 0 (日常维护): 可见 EnterDevelopmentCycle
-        if (DailyPhaseIndex is { } daily && CurrentPhaseIndex == daily)
-        {
-            tools.Add("ams_EnterDevelopmentCycle");
-            return tools;
-        }
-
-        // Phase 4 (验收): 可见 ReturnToDaily + 条件可见 AdvancePhase
-        if (ReviewPhaseIndex is { } review && CurrentPhaseIndex == review)
-        {
-            tools.Add("ams_ReturnToDaily");
-            // 达 MaxLoopCount 时隐藏 AdvancePhase，强制只能 ReturnToDaily
-            if (MaxLoopCount is null || LoopCount < MaxLoopCount)
-                tools.Add("ams_AdvancePhase");
-            return tools;
-        }
-
-        // 其他阶段: 有 AdvanceTargetRoleId 时可见 AdvancePhase
-        if (HasAdvanceTarget)
-            tools.Add("ams_AdvancePhase");
-
-        return tools;
     }
 
     // ═══════════════════════════════════════════
@@ -358,6 +389,7 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
     {
         writer.Write("currentPhaseIndex", CurrentPhaseIndex);
         writer.Write("loopCount", LoopCount);
+        writer.Write("developmentCycleCount", _developmentCycleCount);
         if (MaxLoopCount is { } maxLoop)
             writer.Write("maxLoopCount", maxLoop);
         if (ExitPhaseIndex is { } exitPhase)
@@ -378,6 +410,7 @@ public sealed class PhaseManagementModule : ModuleBase, IContextContributor, ITo
     {
         CurrentPhaseIndex = reader.ReadInt("currentPhaseIndex");
         LoopCount = reader.ReadInt("loopCount");
+        _developmentCycleCount = reader.ReadInt("developmentCycleCount"); // 旧档缺失默认 0
         MaxLoopCount = reader.ReadNullableInt("maxLoopCount");
         ExitPhaseIndex = reader.ReadNullableInt("exitPhaseIndex");
         IsolatedPhaseIndices = reader.ReadArray("isolatedPhaseIndices")?.Select(n => n!.GetValue<int>()).ToArray() ?? [];

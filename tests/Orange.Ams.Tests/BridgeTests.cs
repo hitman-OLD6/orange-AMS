@@ -54,19 +54,6 @@ public class FlowEventTests
 public class AgentFlowModuleExtensionTests
 {
     [Fact]
-    public async Task SubmitUserInput_投递后Channel收到UserInputSignal()
-    {
-        var agent = TestAgentFactory.Create();
-        agent.AgentFlow!.SubmitUserInput("hello");
-
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        Assert.True(await agent.AgentFlow!.Reader.WaitToReadAsync(cts.Token));
-        Assert.True(agent.AgentFlow!.Reader.TryRead(out var signal));
-        var userInput = Assert.IsType<UserInputSignal>(signal);
-        Assert.Equal("hello", userInput.Content);
-    }
-
-    [Fact]
     public async Task PostFlowEvent_调用后BroadcastBlock收到事件()
     {
         var agent = TestAgentFactory.Create();

@@ -25,16 +25,17 @@ public sealed class OrangeAppConfig : ConfigBase
     internal static OrangeAppConfig CreateDefaultInstance()
     {
         var cfg = new OrangeAppConfig();
-        // 根据运行上下文用 exe 所在路径填充，避免空值导致下游崩溃
-        var baseDir = AppContext.BaseDirectory;
-        cfg.Set("workspaceRoot", baseDir);
-        cfg.Set("amsRootDirectory", baseDir);
+        // 路径类配置留空：运行时由 Environment 动态回退 exe 目录（AppContext.BaseDirectory）。
+        // 不烘焙绝对路径到模板——保证 exe 任意移动后功能不变（路径边界裁定 2026-08-09）。
+        cfg.Set("workspaceRoot", "");
+        cfg.Set("amsRootDirectory", "");
         cfg.Set("enableStreaming", false);
         cfg.Set("archiveStorePath", "");
         cfg.Set("defaultToolTimeout", 60.0);
-        cfg.Set("defaultDelegationTimeout", 900.0);
+        cfg.Set("defaultDelegationTimeout", 1800.0);
         cfg.Set("enableGrillMode", false);
         cfg.Set("enableFollowMode", false);
+        cfg.Set("enableFileWindow", false);
         cfg.Set("projectMode", false);
         cfg.Set("webProxy", "");
         cfg.Set("activeVersion", "");
@@ -97,6 +98,13 @@ public sealed class OrangeAppConfig : ConfigBase
     {
         get => Get<bool>("enableFollowMode");
         set => Set("enableFollowMode", value);
+    }
+
+    /// <summary>启用文件窗口：开启时可见 file-window 包（窗口化阅读）、排除 file-read 包（直接阅读）；关闭时反之。默认 false（ADR 0042）。</summary>
+    public bool EnableFileWindow
+    {
+        get => Get<bool>("enableFileWindow");
+        set => Set("enableFileWindow", value);
     }
 
     /// <summary>项目模式：开启时向所有 agent 注入工作区模块（根目录信息 + 按 role 声明注入工作区文档）。默认 false。</summary>

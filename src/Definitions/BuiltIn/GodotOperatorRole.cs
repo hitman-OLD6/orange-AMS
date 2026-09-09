@@ -103,23 +103,28 @@ public static class GodotOperatorRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
+            "delegation_SubmitReport",
             // 文件工具
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_WriteFile", "basis_ReplaceInFile",
-            "basis_ListDirectory", "basis_CreateDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_ExecuteShell",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
-            "ams_RequestContextCompression",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
+            "file-op_ListDirectory", "file-op_CreateDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "shell_ExecuteShell",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
+            "compression_RequestContextMaintenance",
+            // 记忆读工具（QV6a：与触发工具同分布）
+            "memory_ListMemories", "memory_ReadMemory", "memory_UnloadMemory",
             // Skill 工具（可读取技能知识）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
             // 注意：不含 LoadMcpServer/UnloadMcpServer -- MCP 由后端自动预装
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：业务操作子 agent 只看 RULE
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 120, Price = 60, CacheHitRate = 0.8 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

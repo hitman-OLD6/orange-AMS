@@ -287,7 +287,12 @@ public sealed class FileOperationStore
         {
             var json = File.ReadAllText(mirror);
             var dto = JsonSerializer.Deserialize<FileOperationStackDto>(json, FileOperationJson.DefaultOptions);
-            return dto is null ? null : Restore(dto, fullPath);
+            if (dto is null) return null;
+            // 路径重定位：镜像 json 内 DTO.FilePath 可能是旧工作区绝对路径（工作区移动后）。
+            // 若 DTO.FilePath 不在当前工作区内，回退用调用方当前解析的 fullPath（路径边界裁定 2026-08-09 QI9-a）。
+            if (!string.IsNullOrEmpty(dto.FilePath) && ResolveAndValidate(dto.FilePath) is null)
+                dto.FilePath = fullPath;
+            return Restore(dto, fullPath);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {

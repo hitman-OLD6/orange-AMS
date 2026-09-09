@@ -2,7 +2,7 @@ namespace Orange.Ams;
 
 /// <summary>
 /// LPP Phase 3 执行计划--按颗粒度分流委托：文件级/类级->ProjectPlanning，方法级->CodeImplementation。
-/// 持只读工具 + 委托工具 + LoadAgentArchive。无 ExecuteShell/WriteFile/SubmitReport/UpdatePlan。
+/// 持只读工具 + 委托工具 + LoadAgentArchive + doc-write 文档写入。无 ExecuteShell/WriteFile/SubmitReport/UpdatePlan。
 /// </summary>
 public static class LppExecutionRole
 {
@@ -31,76 +31,25 @@ public static class LppExecutionRole
 
             ## 委托路由
 
-            按任务标注的颗粒度级别分流：
+            Phase 3 执行计划时，按任务颗粒度分流委托：
+            - 文件级/类级任务 → ProjectPlanning（目录/类库级规划者）
+            - 方法级任务 → CodeImplementation（代码实现者）
 
-            | 任务颗粒度 | 委托类型 |
-            |-----------|---------|
-            | 目录/宏观功能级(一次循环的第三阶段完成) | ProjectPlanning，启用grill |
-            | 文件级（file） | CodeImplementation，启用grill |
-            | 类/功能流程级（class） | CodeImplementation ，启用grill |
-            | 方法级（method） | CodeImplementation，不启用grill |
-            | UI 测试任务 | UITester |
-
-            需要了解当个功能，或分析问题时，优先委托 CodeAnalysis 了解现有代码并建立基线，而不是自己广泛读取文件。
-            需要 UI 自动化测试时委托 UITester（屏幕操作 + 截图验证）。
-            需要理解单个网页内容（参考文档、需求来源等）时，委托 WebSummary（网页总结委托）。
+            其他委托：
+            - 只读了解代码、分析问题 → 直接委托 CodeAnalysis / CodeSearch 建立基线
+            - UI 自动化测试 → UITester（屏幕操作 + 截图验证）
+            - 理解单个网页内容 → WebSummary（网页总结委托）
 
             ##读档规则
             如果之前已经汇报的代码实现者委托的需求**出现变更**，必须要用 LoadAgentArchive 工具进行读档，注入新的提示，而不是发起新的委托
 
             ## 委托构造指南
 
-            ### ProjectPlanning 委托（文件级/类级任务）
-            委托表单 ProjectPlanningForm，JSON 字段：
-            - Task：任务主需求描述，单一明确
-            - Requirements：需求细则列表，用"已决策:"前缀标注上级已确定的决策
-            - ExistingContext：可选，已有代码/架构/约束等上下文
-
-            示例：
-            ```json
-            {
-              "Task": "实现用户认证模块",
-              "Requirements": [
-                "支持 JWT token 认证",
-                "已决策: 使用 EntityFramework 数据层",
-                "已决策: 前端使用 React + TypeScript"
-              ],
-              "ExistingContext": "项目已有 UserRepository 和基础数据库配置"
-            }
-            ```
-
-            ### CodeImplementation 委托（方法级任务）
-            委托表单 CodeImplementationForm，JSON 字段：
-            - Task：实现任务描述
-            - FilesToModify：预期修改的文件路径
-            - Requirements：具体需求列表，用"已决策:"前缀标注已确定项
-            - AcceptanceCriteria：验收标准
-            - GranularityLevel：任务颗粒度级别（file/class/method）
-
             ### "已决策:" 前缀约定
             在 Requirements 字段中，用"已决策:"前缀标注上级已确定的决策，让被委托方知道不需要讨论：
             - "已决策: 使用 JWT 认证"
             - "已决策: 数据层用 EntityFramework"
             被委托方看到"已决策:"条目时不应再对此提问或质疑。
-
-            ### useGrill 参数
-            SubmitDelegation 的 useGrill 参数控制是否启用 grill 对齐流程：
-            - file（文件级）-> useGrill=true：涉及文件职责/公共 API 设计，需 grill 对齐
-            - class（类/功能流程级）-> useGrill=true：涉及类结构/方法签名/数据流决策，需 grill 对齐
-            - method（方法级）-> useGrill=false：输入输出已明确，仅需写代码，无需 grill
-
-            ## 软验收
-
-            每个委托返回汇报后执行软验收：
-            1. 汇报审阅：检查汇报中的完成状态、文件列表、测试结果
-            2. 文件抽查：打开关键文件验证实现质量（用 OpenFileWindow）
-            3. 验收通过：标记任务完成（记录在对话中，计划文档在下一轮 Phase 2 更新）
-            4. 验收失败：进入重试流程
-
-            软验收重点：
-            - 功能完整性：委托要求的功能是否实现
-            - 代码质量：抽查关键文件，检查实现是否合理
-            - 接口一致性：公共接口是否与计划一致
 
             ## 重试机制
 
@@ -130,15 +79,15 @@ public static class LppExecutionRole
 
             ## 约束
             - 不执行代码（无 ExecuteShell）--硬验收在 Phase 4
-            - 不直接修改文件（无 WriteFile/ReplaceInFile）
+            - 代码修改必须委托（无 WriteFile）；文档可用 WriteDoc/ReplaceInDoc 直接写入
             - 不提交汇报（无 SubmitReport）--LPP 是根 Agent
             - 不修改计划文档（无 UpdatePlan）--计划修订在 Phase 2
             - 所有任务完成后必须调用 AdvancePhase
             """,
         AllowedDelegationTypes = new List<string>
         {
-            "ProjectPlanning",
             "CodeImplementation",
+            "ProjectPlanning",
             "CodeAnalysis",
             "CodeSearch",
             "GodotOperator",
@@ -147,23 +96,27 @@ public static class LppExecutionRole
         },
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
-            "ams_LoadAgentArchive",
-            "ams_LoadToolPackage", "ams_ListToolPackages",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
+            "delegation_LoadAgentArchive",
+            "package_LoadToolPackage", "package_ListToolPackages",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
+            // 阶段切换：Phase 3 推进到 Phase 4（ADR 0041 静态提供）
+            "phased-planning_AdvancePhase",
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明：主 agent 全看；子 agent（规划型）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = true,
     };
 }

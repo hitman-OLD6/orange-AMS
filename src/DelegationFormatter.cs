@@ -9,7 +9,10 @@ namespace Orange.Ams;
 public static class DelegationFormatter
 {
     /// <summary>
-    /// 格式化委托内容为自然语言：委托类型 + 描述 + delegationJson + 可选工作流程提示词。
+    /// 格式化委托内容为自然语言：委托类型 + 描述 + delegationJson。
+    /// grill-context-section-ordering（S5）：工作流程提示词（WorkflowPrompt）从本方法移除，
+    /// 由 DelegationModule 独立注入 delegation-workflow section（前缀区）——委托内容变化、工作流程稳定，
+    /// 分离后稳定内容可参与前缀缓存。
     /// </summary>
     public static string Format(DelegationDefinition definition, string delegationJson)
     {
@@ -22,13 +25,6 @@ public static class DelegationFormatter
         sb.AppendLine();
         sb.AppendLine("## 委托内容");
         sb.AppendLine(delegationJson);
-
-        if (!string.IsNullOrEmpty(definition.WorkflowPrompt))
-        {
-            sb.AppendLine();
-            sb.AppendLine("## 工作流程");
-            sb.AppendLine(definition.WorkflowPrompt);
-        }
 
         return sb.ToString();
     }

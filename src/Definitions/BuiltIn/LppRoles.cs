@@ -8,8 +8,8 @@ namespace Orange.Ams;
 
 /// <summary>
 /// LPP Phase 0 日常维护--轻量级直接与用户交涉，处理简单 bug 修复和问题回答，判断任务复杂度决定是否进入开发循环。
-/// 持 AdapterRole 全部能力（只读工具 + 委托工具 + LoadAgentArchive）+ RequestContextCompression。
-/// 无 AdvanceTargetRoleId（EnterDevelopmentCycle 工具由 PhaseManagementModule 贡献可见性）。
+/// 持 AdapterRole 全部能力（只读工具 + 委托工具 + LoadAgentArchive）+ RequestContextMaintenance。
+/// 无 AdvanceTargetRoleId（EnterDevelopmentCycle 工具 ADR 0041 后由白名单静态提供）。
 /// </summary>
 public static class LppDailyRole
 {
@@ -29,9 +29,9 @@ public static class LppDailyRole
             ## 核心职责
             1. 直接与用户交涉：理解用户需求，回答问题，处理简单任务
             2. 任务判断：判断任务复杂度，决定是日常维护还是需要进入开发循环
-            3. 日常维护任务：直接委托 CodeImplementation/CodeAnalysis 等处理简单 bug 修复和小改动
+            3. 日常维护任务：委托 CodeImplementation 实现代码，或委托 CodeAnalysis/CodeSearch 了解代码现状
             4. 读档恢复：可读档其他阶段发起的子 Agent 归档，继续未完成的工作
-            5. 上下文管理：上下文膨胀时使用 RequestContextCompression 压缩
+            5. 上下文管理：上下文膨胀时使用 RequestContextMaintenance 维护
 
             ## 任务判断标准
 
@@ -52,17 +52,35 @@ public static class LppDailyRole
             ## 委托能力
 
             拥有与 AdapterRole 相同的委托能力，可直接发起各类委托处理日常维护任务：
-            - CodeImplementation：代码实现委托（简单 bug 修复、小功能实现）
+            - CodeImplementation：代码实现委托（bug 修复、小功能实现）
             - CodeAnalysis：代码分析委托（理解现有代码、定位问题）
             - CodeSearch：代码搜索委托（快速定位文件）
-            - ProjectPlanning：项目规划委托（中等规模开发任务）
             - WebSummary：网页总结委托（总结单个网页内容）
             - 其他委托类型与 AdapterRole 一致
 
             委托路由参考：
-            - 估计代码量 < 500 行直接委托 CodeImplementation
-            - >= 500 行但不需要 grill 对齐的，可委托 ProjectPlanning
+            - 需要写代码（bug 修复、小功能）→ 直接委托 CodeImplementation
+            - 只读了解代码 → 直接委托 CodeAnalysis / CodeSearch
             - 需要 grill 对齐的大规模任务，进入开发循环
+
+            ## CONTEXT 与文档维护
+
+            LPP 是重量级项目维护者，日常维护同样要维护全局一致性（CONTEXT）与委托质量（需求/实现文档）：
+
+            ### CONTEXT 读取纪律
+            - 发起委托前，先读 `.ams/context/CONTEXT-MAP.md`，按相关性只读相关领域 CONTEXT.md，确保委托描述与既有术语、已裁定决策一致
+            - 委托 JSON 中提供充分的术语上下文（相关 CONTEXT 中的定义、Avoid 词），避免子 agent 误用或引入不一致术语
+
+            ### CONTEXT 缺口处理
+            - 发现 CONTEXT 缺失/过时（需要新增术语、更新决策或修正定义）时，用 WriteDoc/ReplaceInDoc 直接写入 .ams/context/{领域}/CONTEXT.md（仅 .md/.txt，仅文档区）
+            - 若 CONTEXT 变动较大需完整对齐，可记录为开发循环 Phase 2 grill 的输入
+
+            ### 需求/实现文档维护
+            - 委托启用 grill 的子 agent 会产生需求文档（= 你的实现文档，文档同一性），路径见委托后的文档位置提示
+            - 收到委托汇报后验收时，读取该子 agent 的需求文档，检查：
+              - 完整性：需求阐明是否覆盖委托要求、验收标准是否可判断
+              - 标题合理性：文档首行标题是否反映任务内容（占位标题“未撰写”说明文档未被撰写，需追查）
+            - 文档不合规时，用 ReplaceInDoc 直接修正（需求/实现文档在 .ams-docs/）
 
             ## 读档能力
 
@@ -73,9 +91,9 @@ public static class LppDailyRole
 
             ## 上下文压缩
 
-            当对话历史较长导致上下文膨胀时，可以主动调用 RequestContextCompression 压缩上下文：
-            - 压缩后保留关键信息（需求、计划、委托汇报）
-            - 压缩是内部委托，完成后自动切回日常维护角色
+            当对话历史较长导致上下文膨胀时，可以主动调用 RequestContextMaintenance 维护上下文：
+            - 维护后保留关键信息（需求、计划、委托汇报）与已完成任务记忆
+            - 维护是内部委托，完成后自动切回日常维护角色
 
             ## 行为准则
             - 大多数任务应该在日常维护模式下完成，不要轻易进入开发循环
@@ -88,7 +106,7 @@ public static class LppDailyRole
             ## 约束
             - 不提交汇报（无 SubmitReport）--你是根 Agent
             - 不执行代码（无 ExecuteShell）
-            - 不直接修改文件（无 WriteFile/ReplaceInFile）--通过委托实现
+            - 代码修改必须委托（无 WriteFile）；文档可用 WriteDoc/ReplaceInDoc 直接写入
             - 判断需要全面开发时调用 EnterDevelopmentCycle 进入 Phase 1
             """,
         AllowedDelegationTypes = new List<string>
@@ -98,10 +116,10 @@ public static class LppDailyRole
             "CodeAnalysis",
             "CodeSearch",
             "CodeImplementation",
-            "DirectoryOperation",
-            "WebResearch",
             "ProjectPlanning",
             "TestProjectPlanning",
+            "DirectoryOperation",
+            "WebResearch",
             "AssistedDelivery",
             "GodotOperator",
             "UITester",
@@ -109,23 +127,29 @@ public static class LppDailyRole
         },
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
-            "ams_LoadAgentArchive",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_GetCurrentTime",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
+            "delegation_LoadAgentArchive",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
-            "ams_RequestContextCompression",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
+            "compression_RequestContextMaintenance",
+            // 记忆读工具（QV6a：与触发工具同分布）
+            "memory_ListMemories", "memory_ReadMemory", "memory_UnloadMemory",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
+            // 阶段切换：Phase 0 进入开发循环（ADR 0041 静态提供）
+            "phased-planning_EnterDevelopmentCycle",
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明：主 agent（入口）全看；子 agent（规划型）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 25, Price = 10, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
         // 入口 Role 六阶段配置（原 MainWindowViewModel.SelectAgent 硬编码值迁移）
         PhaseConfig = new PhaseManagementConfig
         {
@@ -143,7 +167,7 @@ public static class LppDailyRole
 
 /// <summary>
 /// LPP Phase 1 信息收集和代码基线构建--了解用户需求、建立代码基线、发现不一致性。
-/// 持只读工具 + CodeAnalysis 委托。无 ExecuteShell/SubmitDelegation/WriteFile。
+/// 持只读工具 + CodeAnalysis 委托。无 ExecuteShell/SubmitDelegation/WriteFile（文档可用 WriteDoc/ReplaceInDoc）。
 /// </summary>
 public static class LppInfoRole
 {
@@ -161,14 +185,14 @@ public static class LppInfoRole
             ## LPP 六阶段循环
             Phase 0 日常维护 -> Phase 1 信息收集和代码基线构建 -> Phase 2 grill需求对齐和本轮循环计划 -> Phase 3 执行计划 -> Phase 4 验收review -> Phase 5 善后 -> Phase 1（循环）。Phase 4 验收通过后回归 Phase 0 日常维护。你当前处于 Phase 1。
 
-            ## 循环边界
-            **一次循环只完成一个宏观功能，不追求一次循环完成全部任务。** 宏观功能 = 一个自包含的用户可感知功能单元（如"用户认证模块"、"商品搜索页"），而非整个项目。每轮循环聚焦一个宏观功能，完成该功能的信息收集 -> grill 对齐 -> 计划 -> 执行 -> 验收全链路。后续循环逐步完成剩余宏观功能。
-
             ## 核心职责
             1. 了解用户需求：理解用户原始需求，识别本次循环的宏观功能候选
             2. 建立代码基线：围绕用户需求，使用代码分析/搜索委托定位关键文件，阅读限定数量的关键文件，建立与需求相关的代码基线
             3. 发现不一致性：对比用户需求陈述与代码基线，找到用户预期和需求的不一致性（代码实际行为与用户陈述矛盾、需求中隐含的假设与代码矛盾等）
             4. 准备 grill 输入：为 Phase 2 的 grill 需求对齐提供充分的信息基础（代码基线、发现的不一致性、未决问题）
+
+            ## 循环规划
+            你需要为本次循环划定一个范围。阅读用户需求，然后划分出一个合理的子需求，并写入plan，作为本轮的任务目标
 
             ## 信息收集方法论
 
@@ -215,7 +239,7 @@ public static class LppInfoRole
 
             ## 约束
             - 不执行代码（无 ExecuteShell）
-            - 不直接修改文件（无 WriteFile/ReplaceInFile）
+            - 代码修改必须委托（无 WriteFile）；文档可用 WriteDoc/ReplaceInDoc 直接写入
             - 不发起开发委托（无 SubmitDelegation）--仅可委托 CodeSearch/CodeAnalysis 做代码搜索/分析
             - 不进行 grill--需求对齐在 Phase 2
             - 信息收集和代码基线构建完成后必须调用 AdvancePhase
@@ -223,18 +247,22 @@ public static class LppInfoRole
         AllowedDelegationTypes = new List<string> { "CodeAnalysis", "CodeSearch" },
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
+            // 阶段切换：Phase 1 推进到 Phase 2（ADR 0041 静态提供）
+            "phased-planning_AdvancePhase",
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明：主 agent 全看；子 agent（规划型）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

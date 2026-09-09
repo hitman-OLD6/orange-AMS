@@ -3,6 +3,7 @@ namespace Orange.Ams.Systems;
 using System.Reflection;
 using Orange.Ams.AiService;
 using Orange.Ams.Context;
+using Orange.Ams.Diagnostics;
 
 /// <summary>
 /// 上下文构建机制——附着在 ContextManagerModule。
@@ -44,7 +45,12 @@ public sealed class ContextBuildSystem(ContextManagerModule host, Agent owner) :
         }
 
         // 6. 通过 ContextAdapter 静态方法转为 AiRequest（决策 93）
-        return ContextAdapter.ToAiRequest(Owner, container, extendedEntries);
+        var aiRequest = ContextAdapter.ToAiRequest(Owner, container, extendedEntries);
+
+        // 诊断 dump：section 结构落盘（供外部分析定位 section 归属）
+        RequestDumpDiagnostics.DumpSections(container);
+
+        return aiRequest;
     }
 
     private static int GetPriority(IContextContributor contributor)

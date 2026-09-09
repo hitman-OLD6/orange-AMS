@@ -145,7 +145,7 @@ public sealed class ConfigSystem : SystemBase
     }
 
     /// <summary>重新合并（GlobalConfigManager.Reload 后由 OrangeApp.ReloadConfig 调用）。</summary>
-    internal void Reload()
+    public void Reload()
     {
         Remerge();
     }

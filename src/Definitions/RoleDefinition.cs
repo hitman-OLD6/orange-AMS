@@ -28,6 +28,12 @@ public sealed class RoleDefinition
     public List<string> AllowedToolNames { get; set; } = new();
 
     /// <summary>
+    /// 工具包白名单（ADR 0041 动态工具静态化）——该 Role 声明的可见工具包集合。
+    /// 包内全部工具全名展开后并入可见集（与 AllowedToolNames 取并集）。
+    /// </summary>
+    public List<string> AllowedPackages { get; set; } = new();
+
+    /// <summary>
     /// 标签声明（I5）——该 Role 声明的标签集合。标签匹配包标签（交集非空）→ 自动获得该包全部工具可见性。
     /// </summary>
     public List<string> AllowedTags { get; set; } = new();
@@ -61,8 +67,11 @@ public sealed class RoleDefinition
     /// <summary>所需模态接口名列表（字符串化，如 "IVisionCapable"）。经 ModalityTypeResolver 映射回 Type。</summary>
     public List<string> RequiredModalities { get; set; } = new();
 
-    /// <summary>服务评分权重（null = 引擎默认权重 20/15/3.0）。</summary>
-    public ScoringWeights? ScoringWeights { get; set; }
+    /// <summary>路由关键词——决定服务选择的匹配规则（默认性价比）。最强关键词强制缓存优先=false（运行时处理）。</summary>
+    public RoutingKeyword Keyword { get; set; } = RoutingKeyword.Value;
+
+    /// <summary>缓存优先——不接受缓存丢失（默认 false）。与 AI 服务侧取「或」逻辑决定是否独占。</summary>
+    public bool CachePreferring { get; set; }
 
     /// <summary>入口 Role 阶段配置（仅入口 Role 声明；PhaseManagementModule 读取）。null = 非阶段管理 Role。</summary>
     public PhaseManagementConfig? PhaseConfig { get; set; }
@@ -76,14 +85,4 @@ public sealed class RoleDefinition
     public IReadOnlySet<Type> ResolveRequiredModalities()
         => RequiredModalities.Select(ModalityTypeResolver.Resolve)
             .Where(t => t is not null).Cast<Type>().ToHashSet();
-
-    /// <summary>
-    /// 基于 ScoringWeights + 引擎内置公式构造评分 lambda。
-    /// 默认权重 (20, 15, 3.0) 对应原默认公式 quality*20 - price*15 + cacheHitRate*3.0。
-    /// </summary>
-    public Func<double, double, double, double> ResolveScoringLambda()
-    {
-        var w = ScoringWeights ?? new ScoringWeights();
-        return (price, quality, cacheHitRate) => quality * w.Quality - price * w.Price + cacheHitRate * w.CacheHitRate;
-    }
 }

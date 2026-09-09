@@ -56,8 +56,8 @@ public class ToolCreatorDefinitionTests
     {
         var prompt = ToolCreatorDelegation.Definition.WorkflowPrompt;
         Assert.NotNull(prompt);
-        Assert.Contains("ams_CreateTool", prompt);
-        Assert.Contains("ams_LoadToolPackage", prompt);
+        Assert.Contains("package_CreateTool", prompt);
+        Assert.Contains("package_LoadToolPackage", prompt);
         Assert.Contains("SubmitReport", prompt);
         Assert.Contains("ToolCreatorResult", prompt);
     }
@@ -118,7 +118,7 @@ public class ToolCreatorDefinitionTests
     {
         var prompt = ToolCreatorRole.Definition.PromptText;
         // 阶段划分（Q12=a）：需求分析/设计阶段不读文档，正式开发阶段才调用注入工具
-        Assert.Contains("ams_GetToolDevGuide", prompt);
+        Assert.Contains("dev-guide_GetToolDevGuide", prompt);
         Assert.Contains("需求分析阶段", prompt);
         Assert.Contains("设计阶段", prompt);
         Assert.Contains("正式开发阶段", prompt);
@@ -146,38 +146,39 @@ public class ToolCreatorDefinitionTests
     {
         var tools = ToolCreatorRole.Definition.AllowedToolNames;
         // 元工具能力（R7：只有 toolCreator role 可用）
-        Assert.Contains("ams_CreateTool", tools);
-        Assert.Contains("ams_LoadToolPackage", tools);
+        Assert.Contains("package_CreateTool", tools);
+        Assert.Contains("package_LoadToolPackage", tools);
         // 专有文档注入工具（Q10=a）
-        Assert.Contains("ams_GetToolDevGuide", tools);
+        Assert.Contains("dev-guide_GetToolDevGuide", tools);
         // 汇报
-        Assert.Contains("ams_SubmitReport", tools);
-        // 文件读写（查看 .csx 源文件 + R11 硬盘编辑 .csx）
-        Assert.Contains("basis_OpenFileWindow", tools);
-        Assert.Contains("basis_WriteFile", tools);
-        Assert.Contains("basis_ReplaceInFile", tools);
-        Assert.Contains("basis_ListDirectory", tools);
+        Assert.Contains("delegation_SubmitReport", tools);
+        // 文件读写（查看 .csx 源文件 + R11 硬盘编辑 .csx；ADR 0042：窗口工具移入双阅读包声明）
+        Assert.Contains("file-window", ToolCreatorRole.Definition.AllowedPackages);
+        Assert.Contains("file-read", ToolCreatorRole.Definition.AllowedPackages);
+        Assert.Contains("file-op_WriteFile", tools);
+        Assert.Contains("file-op_ReplaceInFile", tools);
+        Assert.Contains("file-op_ListDirectory", tools);
         // 基础
-        Assert.Contains("basis_GetWorkspaceInfo", tools);
-        Assert.Contains("basis_GetCurrentTime", tools);
+        Assert.Contains("workspace_GetWorkspaceInfo", tools);
+        Assert.Contains("workspace_GetCurrentTime", tools);
         // 最小集约束：无搜索/Shell/委托工具
-        Assert.DoesNotContain("basis_SearchFiles", tools);
-        Assert.DoesNotContain("basis_SearchContent", tools);
-        Assert.DoesNotContain("basis_ExecuteShell", tools);
-        Assert.DoesNotContain("ams_SubmitDelegation", tools);
-        Assert.DoesNotContain("ams_ListDelegation", tools);
-        Assert.DoesNotContain("ams_GetDelegationSchema", tools);
+        Assert.DoesNotContain("file-find_SearchFiles", tools);
+        Assert.DoesNotContain("file-find_SearchContent", tools);
+        Assert.DoesNotContain("shell_ExecuteShell", tools);
+        Assert.DoesNotContain("delegation_SubmitDelegation", tools);
+        Assert.DoesNotContain("delegation_ListDelegation", tools);
+        Assert.DoesNotContain("delegation_GetDelegationSchema", tools);
     }
 
     // ═══════════════ 文档注入工具 ═══════════════
 
     [Fact]
-    public void DevGuideTool_Exists_WithAmsPackage()
+    public void DevGuideTool_Exists_WithDevGuidePackage()
     {
-        // 工具应归 ams 包，全名 ams_GetToolDevGuide（可见性由 ToolCreatorRole 白名单授权）
+        // 工具应归 dev-guide 包，全名 dev-guide_GetToolDevGuide（可见性由 ToolCreatorRole 白名单授权；ADR 0041：ams 拆包）
         var type = typeof(Orange.Ams.Tools.BuiltIn.ToolDevGuideTools);
         Assert.NotNull(type);
-        Assert.Contains("ams", type.GetCustomAttributes(typeof(Orange.Ams.Tools.ToolPackageAttribute), false)
+        Assert.Contains("dev-guide", type.GetCustomAttributes(typeof(Orange.Ams.Tools.ToolPackageAttribute), false)
             .Cast<Orange.Ams.Tools.ToolPackageAttribute>()
             .Select(a => a.Package));
         var method = type.GetMethod("GetToolDevGuide");
@@ -198,8 +199,8 @@ public class ToolCreatorDefinitionTests
         Assert.Contains("[ToolFunction", text);
         Assert.Contains("[ToolParameter", text);
         // 元工具协议
-        Assert.Contains("ams_CreateTool", text);
-        Assert.Contains("ams_LoadToolPackage", text);
+        Assert.Contains("package_CreateTool", text);
+        Assert.Contains("package_LoadToolPackage", text);
         Assert.Contains("一个 .csx = 一个 tool", text);
         // 错误处理与开发清单
         Assert.Contains("三段式", text);

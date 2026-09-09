@@ -99,7 +99,7 @@ public class FlowSystemTests
         // 构造含 tool_call 的 AiResponse（绕过 LLM）
         var toolCalls = new List<MessageToolCall>
         {
-            new("tc-1", "echo", """{"msg":"hello"}""")
+            new("tc-1", "test_echo", """{"msg":"hello"}""")
         };
         var fakeResponse = new AiResponse("我来调用工具", null, toolCalls, null);
 
@@ -134,14 +134,6 @@ public class FlowSystemTests
         Assert.Contains("assistant", messages[0].Tags);
         Assert.Contains("tool_call", messages[1].Tags);
         Assert.Contains("tool_result", messages[2].Tags);
-
-        // 验证 LayerCompleteSignal 被投递到 Channel（ADR 0026：阻塞 layer 全部完成投递一次）
-        bool hasSignal = await agent.AgentFlow!.Reader.WaitToReadAsync(cts.Token);
-        Assert.True(hasSignal);
-
-        var signal = await agent.AgentFlow!.Reader.ReadAsync(cts.Token);
-        var layerCompleteSignal = Assert.IsType<LayerCompleteSignal>(signal);
-        Assert.NotNull(layerCompleteSignal.LayerId);
     }
 
     /// <summary>创建加载真实 DeepSeek API 配置的 Agent（封装 Obsolete 调用）。</summary>

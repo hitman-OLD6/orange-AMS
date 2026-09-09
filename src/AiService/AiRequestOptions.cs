@@ -16,5 +16,6 @@ public sealed class AiRequestOptions
         TopP = topP;
     }
 
-    public static AiRequestOptions Default => new(0.7, 16384, null);
+    /// <summary>默认实例——MaxTokens=null（跟随 [max_tokens 覆盖链]，见 AiService/CONTEXT.md）。</summary>
+    public static AiRequestOptions Default => new(0.7, null, null);
 }

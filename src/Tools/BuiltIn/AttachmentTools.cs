@@ -18,7 +18,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 工具内异常捕获返回 <see cref="ToolResult"/> 错误（同 BasicTools 模式）。
 /// 移植自原项目 AttachmentToolService。
 /// </summary>
-[ToolPackage("basis")]
+[ToolPackage("attachment")]
 public static class AttachmentTools
 {
     private const int MaxPdfTextLength = 50000;
@@ -37,6 +37,9 @@ public static class AttachmentTools
             var workspaceRoot = context.Agent.Config!.WorkspaceRoot;
             var src = ResolvePath(workspaceRoot, filePath);
             var dest = ResolvePath(workspaceRoot, destDir);
+
+            RequireInsideWorkspace(workspaceRoot, src, filePath);
+            RequireInsideWorkspace(workspaceRoot, dest, destDir);
 
             if (!File.Exists(src))
                 return ToolResult.Error(context.ToolCallId, $"压缩包不存在: {filePath}");
@@ -219,5 +222,24 @@ public static class AttachmentTools
         if (Path.IsPathRooted(path))
             return Path.GetFullPath(path);
         return Path.GetFullPath(Path.Combine(workspaceRoot, path));
+    }
+
+    /// <summary>
+    /// 校验 resolvedPath 位于 workspaceRoot 内，否则抛 UnauthorizedAccessException
+    /// （与 BasicTools.RequireInsideWorkspace 同一模式，路径边界裁定 2026-08-09：写操作限工作区内）。
+    /// </summary>
+    private static void RequireInsideWorkspace(string workspaceRoot, string resolvedPath, string originalPath)
+    {
+        var normalized = Path.GetFullPath(resolvedPath)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var root = Path.GetFullPath(workspaceRoot)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (!normalized.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(normalized, root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new UnauthorizedAccessException(
+                $"安全限制: 解压操作仅允许在 Workspace 内执行。请求路径: {originalPath}");
+        }
     }
 }

@@ -20,12 +20,12 @@ public sealed class ToolFunctionAttribute : Attribute
     public RestoreStrategy RestoreStrategy { get; set; } = RestoreStrategy.Normal;
 
     /// <summary>
-    /// 历史参数截断长度（可选，默认 0=不截断）。
-    /// 大于 0 时，上下文构建中该工具的 ToolCallRecord 参数被递归截断--
-    /// 每个 string 值长度 > 2L 时保留首尾各 L 字符、中间以省略量标注替代，重组为合法 JSON。
-    /// 原始参数保留在记录中供读档恢复。
+    /// 历史调用记录保留个数（可选，默认 0=不限制）。
+    /// 大于 0 时，上下文构建中该工具在对话历史里的调用记录按滚动窗口保留最近 N 次，
+    /// 超出部分的最旧调用（call + result 成对）在上下文视图中被屏蔽，不注入给 agent。
+    /// 原始记录保留在 ConversationModule 中供读档恢复与 UI 显示。
     /// </summary>
-    public int TruncateArgumentsInHistory { get; set; }
+    public int HistoryRetentionCount { get; set; }
 
     public ToolFunctionAttribute(string description)
     {

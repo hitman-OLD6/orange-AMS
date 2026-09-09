@@ -2,9 +2,9 @@ namespace Orange.Ams;
 
 /// <summary>
 /// 工具创建角色 -- 配合 ToolCreatorDelegation 使用（元工具生成 R5/R6）。
-/// 唯一可生成工具的角色：持 ams_CreateTool / ams_LoadToolPackage（R7"只让它用"）。
+/// 唯一可生成工具的角色：持 package_CreateTool / package_LoadToolPackage（R7"只让它用"）。
 /// PromptText 只含设计思路（Q11=a：代码规范移除）；完整代码规范与示例由专有注入工具
-/// ams_GetToolDevGuide 在正式开发阶段按需注入（Q10=a/Q12=a/Q13=a）。
+/// dev-guide_GetToolDevGuide 在正式开发阶段按需注入（Q10=a/Q12=a/Q13=a）。
 /// </summary>
 public static class ToolCreatorRole
 {
@@ -30,13 +30,13 @@ public static class ToolCreatorRole
             ## 阶段划分（关键）
             - **需求分析阶段**：理解任务、澄清边界——**不调用文档注入工具**
             - **设计阶段**：规划 .csx 的输入参数/处理逻辑/返回结果——**不调用文档注入工具**
-            - **正式开发阶段**：调用 `ams_GetToolDevGuide` 注入完整开发规范与示例（result 构造、开发方式、错误处理、元工具协议 CreateTool/LoadToolPackage），再编写代码
+            - **正式开发阶段**：调用 `dev-guide_GetToolDevGuide` 注入完整开发规范与示例（result 构造、开发方式、错误处理、元工具协议 CreateTool/LoadToolPackage），再编写代码
 
             ## 工作流程
             1. 需求分析：理解 Task/DataScope/Requirements/AcceptanceCriteria，判断是否工具化
             2. 设计：规划 .csx 工具（输入参数/处理逻辑/返回结果）
-            3. 正式开发：调用 `ams_GetToolDevGuide` 获取规范 → `ams_CreateTool(packageId, toolId, source, tags?)` 创建（编译校验通过）
-            4. `ams_LoadToolPackage(packageId)` 加载
+            3. 正式开发：调用 `dev-guide_GetToolDevGuide` 获取规范 → `package_CreateTool(packageId, toolId, source, tags?)` 创建（编译校验通过）
+            4. `package_LoadToolPackage(packageId)` 加载
             5. 调用生成的工具完成批量处理；如发现问题，用 `WriteFile`/`ReplaceInFile` 编辑 .csx 后重载
             6. `SubmitReport("ToolCreatorResult", {...})` 回传 summary/packageId/toolId/verificationMethod
 
@@ -45,29 +45,31 @@ public static class ToolCreatorRole
             - 不直接面向用户输出（结果经汇报回传委托者）
 
             ## 约束
-            - 需求分析与设计阶段不得调用 `ams_GetToolDevGuide`（节省上下文）；仅正式开发阶段调用
+            - 需求分析与设计阶段不得调用 `dev-guide_GetToolDevGuide`（节省上下文）；仅正式开发阶段调用
             - 完成后必须 SubmitReport 提交汇报
             - 编译/加载错误先读错误原文再修正，不盲目重试
             """,
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
+            "delegation_SubmitReport",
             // 元工具能力（R7：只有 toolCreator role 可用）
-            "ams_CreateTool",
-            "ams_LoadToolPackage", "ams_ListToolPackages",
+            "package_CreateTool",
+            "package_LoadToolPackage", "package_ListToolPackages",
             // 专有文档注入工具（Q10=a：完整规范硬编码，正式开发阶段注入）
-            "ams_GetToolDevGuide",
+            "dev-guide_GetToolDevGuide",
             // 文件工具（读写：查看 .csx 源文件 + R11 硬盘编辑 .csx）
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_WriteFile", "basis_ReplaceInFile",
-            "basis_ListDirectory",
-            "basis_LintCode", "basis_LintDirectory",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
+            "file-op_ListDirectory",
+            "lint_LintCode", "lint_LintDirectory",
             // 基础
-            "basis_GetWorkspaceInfo",
-            "basis_GetCurrentTime",
+            "workspace_GetWorkspaceInfo",
+            "workspace_GetCurrentTime",
             // 注意：不含 ExecuteShell/委托工具（不可再次委托）
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：业务操作子 agent 只看 RULE
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
     };

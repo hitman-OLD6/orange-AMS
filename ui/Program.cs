@@ -12,6 +12,10 @@ internal class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        // 未处理异常报告：后台线程（AppDomain）与未观察 Task 两源钩子，尽早注册（不依赖 Avalonia）。
+        AppDomain.CurrentDomain.UnhandledException += UnhandledExceptionReporter.OnUnhandledException;
+        TaskScheduler.UnobservedTaskException += UnhandledExceptionReporter.OnUnobservedTaskException;
+
         try
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);

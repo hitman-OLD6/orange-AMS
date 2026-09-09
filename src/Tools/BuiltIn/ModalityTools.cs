@@ -6,7 +6,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// CloseImage/CloseAudio 按 GUID 查找模块，四处注销。
 /// 通过 [ToolFunction] 特性标注反射注册，仿照 BasicTools 模式。
 /// </summary>
-[ToolPackage("basis")]
+[ToolPackage("modality")]
 public static class ModalityTools
 {
     // ═══════════════════════════════════════════
@@ -35,10 +35,9 @@ public static class ModalityTools
             if (context.ParseEntryBuildId is not null)
                 module.UpdateLatestToolEntryBuildId(context.ParseEntryBuildId);
 
-            // 四处注册
+            // 三处注册（ADR 0041：不再注册工具可见性贡献者，modality 包由 Role 白名单常驻）
             module.Register(context.Agent);
             context.Agent.ContextManager!.RegisterContributor(module);
-            context.Agent.ToolRegistry!.RegisterVisibilityContributor(module);
             context.Agent.ContextManager.RegisterExtendedModalityContributor(module);
 
             return new
@@ -66,8 +65,7 @@ public static class ModalityTools
             if (module is null)
                 return ToolResult.Error(context.ToolCallId, $"图片模态不存在: {modalityGuid}");
 
-            // 四处注销
-            context.Agent.ToolRegistry!.UnregisterVisibilityContributor(module);
+            // 三处注销
             context.Agent.ContextManager!.UnregisterContributor(module);
             context.Agent.ContextManager.UnregisterExtendedModalityContributor(module);
             context.Agent.RemoveModule(module);
@@ -110,10 +108,9 @@ public static class ModalityTools
             if (context.ParseEntryBuildId is not null)
                 module.UpdateLatestToolEntryBuildId(context.ParseEntryBuildId);
 
-            // 四处注册
+            // 三处注册（ADR 0041：不再注册工具可见性贡献者，modality 包由 Role 白名单常驻）
             module.Register(context.Agent);
             context.Agent.ContextManager!.RegisterContributor(module);
-            context.Agent.ToolRegistry!.RegisterVisibilityContributor(module);
             context.Agent.ContextManager.RegisterExtendedModalityContributor(module);
 
             return new
@@ -141,8 +138,7 @@ public static class ModalityTools
             if (module is null)
                 return ToolResult.Error(context.ToolCallId, $"音频模态不存在: {modalityGuid}");
 
-            // 四处注销
-            context.Agent.ToolRegistry!.UnregisterVisibilityContributor(module);
+            // 三处注销
             context.Agent.ContextManager!.UnregisterContributor(module);
             context.Agent.ContextManager.UnregisterExtendedModalityContributor(module);
             context.Agent.RemoveModule(module);

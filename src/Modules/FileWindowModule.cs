@@ -10,14 +10,15 @@ namespace Orange.Ams;
 
 /// <summary>
 /// 文件阅读窗口模块--动态创建的上下文贡献者 + 工具可见性贡献者。
-/// 每个打开的阅读窗口对应一个实例，窗口内容以 User 角色消息注入 document section。
+/// 每个打开的阅读窗口对应一个实例，窗口内容以 User 角色消息注入：
+/// Active（存活）-> InsertAfter 到双对话 section 中最后一次相关 tool 调用 result 之后；Stale（失效）-> Inject 到 document section。
 /// Build 时自动追踪文件变更：精确匹配 -> k-mer 模糊匹配 -> 标记 Stale。
-/// 按窗口状态贡献 AdjustFileWindow/CloseFileWindow 可见性。
+/// 窗口状态不再贡献工具可见性（ADR 0041：file-read 包工具由 Role 声明常驻，不适用状态调用报错）。
 /// CloseFileWindow 完全删除模块，窗口元数据在工具返回值中返回。
 /// 归档序列化：持久化窗口元数据 + 原始内容 + 状态。
 /// </summary>
 [ContextContributor(200)]
-public sealed class FileWindowModule : ModuleBase, IContextContributor, IToolVisibilityContributor
+public sealed class FileWindowModule : ModuleBase, IContextContributor
 {
     private const int MaxLineChars = 4000;
 
@@ -135,9 +136,10 @@ public sealed class FileWindowModule : ModuleBase, IContextContributor, IToolVis
     }
 
     /// <summary>
-    /// 构建上下文：按状态注入内容。优先 InsertAfter 到 conversation section 中对应
+    /// 构建上下文：按状态分流注入。Stale -> Inject 到 document section；
+    /// Active -> InsertAfter 到双对话 section（conversation / conversation-long）中对应
     /// ParseResultEntry 之后（LatestToolEntryBuildId），目标不存在时降级 Inject 到 document section。
-    /// Created -> 不注入；Active/Stale -> 注入完整窗口内容。
+    /// Created -> 不注入。
     /// </summary>
     public ContextOperationContainer Build(ContextOperationContainer operations, BuildContext context)
     {
@@ -156,33 +158,24 @@ public sealed class FileWindowModule : ModuleBase, IContextContributor, IToolVis
         message.Owner = this;
         var entry = new SingleMessageEntry(buildId + "#window-entry", message);
 
-        // 优先：InsertAfter 到 conversation section 中对应 ParseResultEntry 之后
-        if (LatestToolEntryBuildId is not null && TryFindTargetInOperations(operations, LatestToolEntryBuildId))
+        if (State == FileWindowState.Stale)
         {
-            operations.Add(new InsertAfterOperation("conversation", LatestToolEntryBuildId, entry));
+            // 失效窗口 → document section
+            operations.Add(new InjectOperation("document", entry));
+        }
+        else if (LatestToolEntryBuildId is not null
+                 && operations.FindConversationSection(LatestToolEntryBuildId) is { } section)
+        {
+            // 存活窗口 → InsertAfter 到最后一次相关 tool 调用 result 之后
+            operations.Add(new InsertAfterOperation(section, LatestToolEntryBuildId, entry));
         }
         else
         {
-            // 降级：Inject 到 document section（兼容旧行为）
+            // 降级（target 不存在）→ document section
             operations.Add(new InjectOperation("document", entry));
         }
 
         return operations;
-    }
-
-    /// <summary>扫描操作容器，检查是否存在目标 BuildId 的 InjectOperation 到 conversation section。</summary>
-    private static bool TryFindTargetInOperations(ContextOperationContainer operations, string targetBuildId)
-    {
-        foreach (var op in operations.Operations)
-        {
-            if (op is InjectOperation inject
-                && inject.Section == "conversation"
-                && inject.Entry.BuildId == targetBuildId)
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     /// <summary>
@@ -253,6 +246,13 @@ public sealed class FileWindowModule : ModuleBase, IContextContributor, IToolVis
         FormattedContent = sb.ToString();
     }
 
+    /// <summary>忽略大小写、去尾分隔符的路径相等比较。</summary>
+    private static bool PathEquals(string a, string b)
+        => string.Equals(
+            Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+            StringComparison.OrdinalIgnoreCase);
+
     /// <summary>将原始内容行追加到 StringBuilder（带行号标记和截断）。</summary>
     private void AppendContentLines(StringBuilder sb)
     {
@@ -267,20 +267,6 @@ public sealed class FileWindowModule : ModuleBase, IContextContributor, IToolVis
                 lineContent = lineContent[..MaxLineChars] + "…[line truncated]";
             sb.Append('L').Append(StartLine + i).Append("| ").AppendLine(lineContent);
         }
-    }
-
-    /// <summary>
-    /// 获取当前可见的工具名称集合（白名单）。
-    /// Created -> {} / Active -> {AdjustFileWindow, CloseFileWindow} / Stale -> {CloseFileWindow}。
-    /// </summary>
-    public IReadOnlyCollection<string> GetVisibleTools()
-    {
-        return State switch
-        {
-            FileWindowState.Active => new[] { "basis_AdjustFileWindow", "basis_CloseFileWindow" },
-            FileWindowState.Stale => new[] { "basis_CloseFileWindow" },
-            _ => Array.Empty<string>(),
-        };
     }
 
     /// <inheritdoc />
@@ -307,6 +293,19 @@ public sealed class FileWindowModule : ModuleBase, IContextContributor, IToolVis
         FilePath = reader.ReadString("filePath");
         WorkspaceRoot = reader.ReadString("workspaceRoot");
         StartLine = reader.ReadInt("startLine");
+
+        // 路径重定位：工作区移动后（归档 workspaceRoot != 当前工作区），将 FilePath 旧前缀替换为新工作区。
+        // 路径边界裁定 2026-08-09 QI9-a：兼容旧档，移动工作区后功能不受影响。
+        if (Owner?.Config?.WorkspaceRoot is { Length: > 0 } currentRoot
+            && !string.IsNullOrEmpty(WorkspaceRoot)
+            && !PathEquals(WorkspaceRoot, currentRoot)
+            && FilePath.StartsWith(WorkspaceRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                StringComparison.OrdinalIgnoreCase))
+        {
+            FilePath = Path.Combine(currentRoot,
+                Path.GetRelativePath(WorkspaceRoot, FilePath));
+            WorkspaceRoot = currentRoot;
+        }
         LineCount = reader.ReadInt("lineCount");
         TotalLines = reader.ReadInt("totalLines");
         Encoding = reader.ReadString("encoding");

@@ -1,14 +1,18 @@
 ﻿namespace Orange.Ams.App;
 
+using System.Text.Json.Nodes;
+
 using Orange.Ams;
 using Orange.Ams.AiService;
 using Orange.Ams.Assets;
 using Orange.Ams.Bridges;
 using Orange.Ams.Config;
 using Orange.Ams.Definitions.BuiltIn;
+using Orange.Ams.Handles;
 using Orange.Ams.Mcp;
 using Orange.Ams.Serialization;
 using Orange.Ams.Skills;
+using Orange.Ams.Systems;
 using Orange.Ams.Tools;
 using Orange.Ams.Tools.BuiltIn;
 
@@ -27,17 +31,45 @@ public sealed class OrangeApp
     /// <summary>资产管理器（构造时创建；Initialize 时注入配置初始化）。</summary>
     public AssetManager Assets { get; } = new();
 
+    /// <summary>
+    /// 默认桥接工厂（S2，2026-08-24）——主通道新建/激活 AT 时使用的桥接工厂。
+    /// 由宿主（UI/Playground）在 Initialize 后设置；未设置时主通道新建/激活会失败（运行期报错，不阻塞编译）。
+    /// MainAgentProvision.CreateRequested/ActivateRequested 回调内部使用。
+    /// </summary>
+    public Func<Agent, BridgeModuleBase>? DefaultBridgeFactory { get; set; }
+
     /// <summary>AI 服务管理器。</summary>
     public AiServiceManager? AiServiceManager { get; private set; }
+
+    /// <summary>AMS 根目录（Initialize 时解析，供 ReloadAiServices / UI 配置面板复用）。</summary>
+    private string? _amsRoot;
+    public string? AmsRoot => _amsRoot;
 
     /// <summary>存档存储后端。</summary>
     public IArchiveStore? ArchiveStore { get; private set; }
 
-    /// <summary>主 Agent（未绑定时 null）。</summary>
-    public Agent? MainAgent { get; private set; }
+    /// <summary>全部主 agent（多 AT，一个主 agent 一个 [AT]）。按创建/读档顺序。</summary>
+    private readonly List<Agent> _mainAgents = new();
 
-    /// <summary>桥接模块（未挂载时 null）。类型为内核抽象，容纳 Console/Avalonia 等异构桥接（Q6 决策）。</summary>
-    public BridgeModuleBase? Bridge { get; private set; }
+    /// <summary>主 agent Id -> 桥接模块映射（每 AT 一个桥接，A2 裁定 a）。</summary>
+    private readonly Dictionary<Guid, BridgeModuleBase> _bridges = new();
+
+    /// <summary>全部主 agent（多 AT，一个主 agent 一个 [AT]）。</summary>
+    public IReadOnlyList<Agent> MainAgents => _mainAgents;
+
+    /// <summary>当前主 agent（兼容单 AT 访问——返回最后创建/读档的存活主 agent）。多 AT 下应改用 <see cref="MainAgents"/>。</summary>
+    public Agent? MainAgent => _mainAgents.LastOrDefault(a => !a.IsDestroyed);
+
+    /// <summary>桥接模块（兼容单 AT 访问——返回当前主 agent 的桥接）。多 AT 下应改用 <see cref="GetBridge"/>。</summary>
+    public BridgeModuleBase? Bridge => MainAgent is { } m && _bridges.TryGetValue(m.Id, out var b) ? b : null;
+
+    /// <summary>按主 agent Id 查询桥接模块（多 AT 门户）。</summary>
+    public BridgeModuleBase? GetBridge(Guid mainAgentId)
+        => _bridges.TryGetValue(mainAgentId, out var b) ? b : null;
+
+    /// <summary>按 Id 查询存活的主 agent。</summary>
+    public Agent? GetMainAgent(Guid agentId)
+        => _mainAgents.FirstOrDefault(a => a.Id == agentId && !a.IsDestroyed);
 
     /// <summary>是否已初始化。</summary>
     public bool IsInitialized { get; private set; }
@@ -77,6 +109,7 @@ public sealed class OrangeApp
         // 3. 从配置取 AMS 根目录 → 加载 AiServiceManager
         var amsRoot = Environment.LocateAmsRoot(
             string.IsNullOrEmpty(Config.AmsRootDirectory) ? null : Config.AmsRootDirectory);
+        _amsRoot = amsRoot;
         AiServiceManager = new AiServiceManager();
         AiServiceManager.LoadFromDirectory(amsRoot);
 
@@ -84,11 +117,13 @@ public sealed class OrangeApp
         //    归档与工作区绑定：未配置 archiveStorePath 时复用 workspaceRoot，
         //    并回写 Config.ArchiveStorePath 使属性反映实际使用值。
         var workspaceRoot = Environment.ResolveWorkspaceRoot(Config.WorkspaceRoot);
-        var archivePath = string.IsNullOrEmpty(Config.ArchiveStorePath)
-            ? workspaceRoot
-            : Config.ArchiveStorePath;
+        var archivePath = Environment.ResolveProjectDataPath(
+            Config.ArchiveStorePath, workspaceRoot, "archiveStorePath");
         Config.ArchiveStorePath = archivePath;
         ArchiveStore = new FileSystemArchiveStore(archivePath);
+
+        // 旧管理者归档一次性迁移（S7c，2026-08-24）：.ams/managers/ -> 常规归档（剥离 isManager，可激活复用）
+        MigrateLegacyManagers();
 
         // 确保工作区根目录存在四个工作区文档空白模板（USER/PROJECT/COMMUNICATION/RULE.md）
         Environment.EnsureWorkspaceDocTemplates(workspaceRoot);
@@ -97,12 +132,14 @@ public sealed class OrangeApp
         RegisterFrameworkDefinitions(amsRoot);
 
         // 5.1 资产管理器初始化（扫描版本 + 资产包注册表 + 加载；内置定义经 ReplaceAll 重建，外部资产覆盖）
+        var assetRegistryPath = Environment.ResolveProjectDataPath(
+            Config.AssetRegistryPath, workspaceRoot, "assetRegistryPath", isPathRootedTolerant: true);
         Assets.Initialize(new AssetManagerOptions
         {
             WorkspaceRoot = workspaceRoot,
             ActiveVersion = Config.ActiveVersion,
             StrictAssetMode = Config.StrictAssetMode,
-            AssetRegistryPath = Config.AssetRegistryPath,
+            AssetRegistryPath = assetRegistryPath,
         });
         if (Assets.NeedsVersionGeneration)
         {
@@ -153,7 +190,57 @@ public sealed class OrangeApp
         ReflectionRuntime.StartRequested = (archiveId, questionPrompt) => { StartReflection(archiveId, questionPrompt); };
         ReflectionRuntime.FinishRequested = StopReflection;
 
+        // 6.2 注册主通道供应回调（S2：主通道新建/激活 AT 经此回调，使用宿主设置的 DefaultBridgeFactory）
+        MainAgentProvision.CreateRequested = roleId =>
+        {
+            if (DefaultBridgeFactory is null)
+                throw new InvalidOperationException("主通道新建入口未设置 DefaultBridgeFactory（宿主须在 Initialize 后设置）");
+            var agent = CreateMainAgent(roleId, bridgeFactory: DefaultBridgeFactory);
+            // 启动桥接流程（对称 ActivateMainAgentArchive）——否则主 agent 流程永不启动，
+            // 委托注入的 SubmitSystemInput 暂存不冲洗，目标主 agent 永远不处理该委托（F1 修复）。
+            GetBridge(agent.Id)?.Start(CancellationToken.None);
+            return agent;
+        };
+        MainAgentProvision.ActivateRequested = agentId =>
+        {
+            if (DefaultBridgeFactory is null)
+                throw new InvalidOperationException("主通道激活入口未设置 DefaultBridgeFactory（宿主须在 Initialize 后设置）");
+            var index = ArchiveStore?.LoadIndex();
+            var entry = index?.MainAgents.FirstOrDefault(e => e.AgentId == agentId);
+            if (entry is null || string.IsNullOrEmpty(entry.LatestArchiveId))
+                return null;
+            return ActivateMainAgentArchive(entry.LatestArchiveId, DefaultBridgeFactory, CancellationToken.None);
+        };
+
         IsInitialized = true;
+    }
+
+    /// <summary>
+    /// 配置重载：重读框架级配置文件 → 回填 Config → 刷新所有活跃 agent 配置快照。
+    /// 仅主界面可发起（对话运行中不调用）。部分配置（amsRootDirectory/activeVersion/archiveStorePath 等）
+    /// 重载后仅刷新配置快照，不重建已初始化的运行时对象，需重启才完全生效。
+    /// </summary>
+    public void ReloadConfig()
+    {
+        EnsureInitialized();
+
+        GlobalConfigManager.Reload();
+        GlobalConfigManager.GetConfig(OrangeAppConfig.ConfigModuleTypeId, Config);
+        WebTools.WebProxy = string.IsNullOrEmpty(Config.WebProxy) ? null : Config.WebProxy;
+
+        foreach (var agent in AgentRegistry.GetAll())
+        {
+            agent.Config?.ConfigSystem?.Reload();
+        }
+    }
+
+    /// <summary>AI 服务重载：原地重建（失败抛异常保留旧池）。</summary>
+    public void ReloadAiServices()
+    {
+        EnsureInitialized();
+        if (AiServiceManager is null || _amsRoot is null)
+            throw new InvalidOperationException("AI 服务管理器未初始化");
+        AiServiceManager.ReloadFromDirectory(_amsRoot);
     }
 
     /// <summary>加载归档索引。index 不存在/损坏时扫描目录重建。游离归档（目录有存档但 index 无记录）兜底纳入。</summary>
@@ -300,9 +387,6 @@ public sealed class OrangeApp
     {
         EnsureInitialized();
 
-        if (MainAgent is not null)
-            throw new InvalidOperationException("主 Agent 已存在，请先 Shutdown");
-
         ArgumentNullException.ThrowIfNull(bridgeFactory);
 
         // 选择 Role：显式指定优先；否则取激活版本入口 Role 首个；均无则回退内置 AdapterRole（P7f）
@@ -332,6 +416,8 @@ public sealed class OrangeApp
         // 创建 Agent
         var agent = AgentBuilder.Create(options);
         agent.IsMainAgent = true;
+        // I1：AT 由 app 层创建注入主 agent（AT 创建根句柄并持有，作为句柄中心）
+        agent.AgentTask = new AgentTask(agent);
 
         // 注册 TaskConfigModule 到主 Agent（任务级源头）
         // grill 模式：参数显式传入 OR 配置文件 enableGrillMode=true（任意一个即可）
@@ -372,8 +458,10 @@ public sealed class OrangeApp
             var phaseMgmt = new PhaseManagementModule(phaseConfig);
             phaseMgmt.Register(agent);
             agent.ContextManager!.RegisterContributor(phaseMgmt);
-            agent.ToolRegistry!.RegisterVisibilityContributor(phaseMgmt);
         }
+
+        // 主 agent 间委托通道能力统一注册（S1）：空壳多委托容器 + grill 模块 + 常驻工具 Extra 注入
+        RegisterMainAgentDelegationCapabilities(agent);
 
         // 工具：从全局注册表全量拉取框架级全局静态工具
         agent.ToolRegistry!.LoadFrameworkTools();
@@ -381,9 +469,8 @@ public sealed class OrangeApp
         // 挂载桥接（工厂注入，agent 已创建后挂载，CreateSystems 需 agent 上下文）
         var bridge = bridgeFactory(agent);
         agent.RegisterBridgeModule(bridge);
-        Bridge = bridge;
-
-        MainAgent = agent;
+        _mainAgents.Add(agent);
+        _bridges[agent.Id] = bridge;
         return agent;
     }
 
@@ -398,23 +485,29 @@ public sealed class OrangeApp
     {
         EnsureInitialized();
 
-        if (MainAgent is not null)
-            throw new InvalidOperationException("主 Agent 已存在，请先 Shutdown");
-
         ArgumentNullException.ThrowIfNull(bridgeFactory);
 
         var agent = AgentBuilder.Load(archiveId, ArchiveStore!);
         agent.IsMainAgent = true;
+        // I1：AT 由 app 层创建注入主 agent
+        agent.AgentTask = new AgentTask(agent);
+
+        // R11/S19：主 agent 读档恢复句柄元数据（BuildAgentFromArchive 用 toolSourceAgent=null 会跳过恢复，
+        // 新 AT 的 ArchiveManager 需从存档恢复子句柄元数据，供根句柄 Restore 递归读档子 agent、父 agent 定位子 agent 存档）。
+        if (ArchiveStore is not null)
+            Systems.ArchiveSystem.LoadMainAgentHandleMetadata(ArchiveStore, archiveId, agent.AgentTask.ArchiveManager);
 
         // 注入工具 + AiServiceManager（读档后注入）
         InjectRuntimeDependencies(agent);
 
+        // 主 agent 间委托通道能力统一注册（S1）：空壳多委托容器 + grill 模块 + 常驻工具 Extra 注入
+        RegisterMainAgentDelegationCapabilities(agent);
+
         // 挂载桥接（工厂注入，读档重建后挂载）
         var bridge = bridgeFactory(agent);
         agent.RegisterBridgeModule(bridge);
-        Bridge = bridge;
-
-        MainAgent = agent;
+        _mainAgents.Add(agent);
+        _bridges[agent.Id] = bridge;
         return agent;
     }
 
@@ -430,25 +523,6 @@ public sealed class OrangeApp
         await Bridge.RunAsync(ct).ConfigureAwait(false);
     }
 
-    /// <summary>GlobalConfigManager.Reload() + 遍历所有活跃 agent 调 ConfigSystem.Reload()。</summary>
-    public void ReloadConfig()
-    {
-        EnsureInitialized();
-        GlobalConfigManager.Reload();
-
-        // 重新填充 app 级配置
-        GlobalConfigManager.GetConfig(OrangeAppConfig.ConfigModuleTypeId, Config);
-
-        // 遍历所有活跃 agent（含主 agent + 委托创建的子 agent）调 ConfigSystem.Reload()
-        foreach (var agent in AgentRegistry.GetAll())
-        {
-            if (!agent.IsDestroyed)
-            {
-                agent.Config?.ConfigSystem?.Reload();
-            }
-        }
-    }
-
     /// <summary>替换桥接模块。</summary>
     public void ReplaceBridge(BridgeModuleBase newBridge)
     {
@@ -458,22 +532,22 @@ public sealed class OrangeApp
             throw new InvalidOperationException("主 Agent 未绑定");
 
         // 注销旧桥接（如果有）
-        if (Bridge is not null)
+        if (_bridges.TryGetValue(MainAgent.Id, out var oldBridge))
         {
-            MainAgent.RemoveModule(Bridge);
-            Bridge = null;
+            MainAgent.RemoveModule(oldBridge);
+            _bridges.Remove(MainAgent.Id);
         }
 
         MainAgent.RegisterBridgeModule(newBridge);
-        Bridge = newBridge;
+        _bridges[MainAgent.Id] = newBridge;
     }
 
-    /// <summary>销毁主 Agent + 清理资源。Q11/S8：先清理桥接（取消全局事件订阅），再销毁 agent。</summary>
+    /// <summary>
+    /// 销毁全部主 Agent + 清理资源（R6 关闭语义）。Q11/S8：先清理桥接（取消全局事件订阅），再销毁 agent。
+    /// 多 AT：对全部活跃主 agent 执行 stop + 归档 + 销毁（未完成句柄元数据入自动激活列表，读档断点续跑）。
+    /// </summary>
     public void Shutdown()
     {
-        // Q11：先清理桥接全局事件订阅，避免 Destroy 触发的 AgentUnregistered 被旧桥接处理
-        Bridge?.Cleanup();
-
         // 清理反思 agent（不归档，直接销毁）
         foreach (var cts in _reflectionCts.Values)
             cts.Cancel();
@@ -485,12 +559,84 @@ public sealed class OrangeApp
         _reflectionAgents.Clear();
         _reflectionCts.Clear();
 
-        if (MainAgent is { IsDestroyed: false } agent)
+        // 多 AT：对全部活跃主 agent 执行 stop + 归档 + 销毁
+        foreach (var agent in _mainAgents.ToList())
         {
-            agent.Destroy();
+            DestroyAgentTaskCore(agent);
         }
-        MainAgent = null;
-        Bridge = null;
+        _mainAgents.Clear();
+        _bridges.Clear();
+    }
+
+    /// <summary>
+    /// 销毁并归档单个主 agent（AT）（R6 右键"销毁并归档" stop 档）：
+    /// 全局 stop（同步中止，未完成句柄元数据入自动激活列表）→ 归档快照 → 销毁实例 → 移除集合。
+    /// 返回归档 ID（失败返回 null，不阻塞销毁）。
+    /// </summary>
+    public string? DestroyAgentTask(Guid mainAgentId)
+    {
+        var agent = _mainAgents.FirstOrDefault(a => a.Id == mainAgentId && !a.IsDestroyed);
+        if (agent is null)
+            return null;
+
+        var archiveId = DestroyAgentTaskCore(agent);
+        _mainAgents.Remove(agent);
+        _bridges.Remove(mainAgentId);
+        return archiveId;
+    }
+
+    /// <summary>单 AT 销毁核心：桥接清理 → 全局 stop → 归档 → 销毁。</summary>
+    private string? DestroyAgentTaskCore(Agent agent)
+    {
+        if (agent.IsDestroyed)
+            return null;
+
+        // Q11：先清理桥接全局事件订阅，避免 Destroy 触发的 AgentUnregistered 被旧桥接处理
+        if (_bridges.TryGetValue(agent.Id, out var bridge))
+            bridge.Cleanup();
+
+        // 全局 stop（同步中止，未完成句柄元数据入自动激活列表）
+        try { agent.AgentTask?.StopAll(); }
+        catch { /* 中止失败不阻塞归档/销毁 */ }
+
+        // 归档快照
+        string? archiveId = null;
+        try
+        {
+            archiveId = agent.Archive?.ArchiveSystem?.Archive(agent, ArchiveReason.ExternalRequest);
+        }
+        catch { /* 归档失败不阻塞销毁 */ }
+
+        // 销毁
+        agent.Destroy();
+        return archiveId;
+    }
+
+    /// <summary>
+    /// 全部立即退出（R8 ③）：遍历所有 AT 全局 stop（同步中止）。各 AT 回空闲后由内核空闲自动归档。
+    /// 不销毁实例（"退出"与"销毁并归档"不同——退出仅中止+归档，任务保留可继续对话）。
+    /// </summary>
+    public void GlobalStopAll()
+    {
+        foreach (var agent in _mainAgents.ToList())
+        {
+            if (agent.IsDestroyed)
+                continue;
+            try { agent.AgentTask?.StopAll(); }
+            catch { /* 中止失败不阻塞其他 AT */ }
+        }
+    }
+
+    /// <summary>
+    /// 全部完成后退出（R8 ④）：遍历所有 AT 全局 prestop（异步无损失）。完成后各 AT 回空闲由内核自动归档。
+    /// 不销毁实例。兄弟 AT 并发执行。
+    /// </summary>
+    public async Task GlobalPrestopAll()
+    {
+        var tasks = _mainAgents
+            .Where(a => !a.IsDestroyed && a.AgentTask is not null)
+            .Select(a => a.AgentTask!.PrestopAll());
+        await Task.WhenAll(tasks).ConfigureAwait(false);
     }
 
     // ═══════════════════════════════════════════
@@ -552,10 +698,12 @@ public sealed class OrangeApp
     {
         var cts = new CancellationTokenSource();
         _reflectionCts[agent.Id] = cts;
-        _ = Task.Run(() => agent.AgentFlow!.FlowSystem!.RunAsync(cts.Token));
+        // I1：反思 agent 也需 AT（工具执行申请句柄用）；经 AT 托管运行（创建根句柄 + Initialize + RunAsync）
+        agent.AgentTask = new AgentTask(agent);
+        _ = agent.AgentTask.RunAsync(cts.Token);
 
-        // PostSignal 绕过 IsFlowIdle 守卫——反思 agent 刚注册（流程 Idle）可直接接收启动信号
-        agent.AgentFlow!.PostSignal(new UserInputSignal(BuildReflectionStartPrompt(questionPrompt)));
+        // 反思 agent 刚注册（流程 Idle）可直接接收启动输入——SubmitUserInput 启动窗口暂存，RunAsync 启动后冲洗
+        agent.AgentFlow!.SubmitUserInput(BuildReflectionStartPrompt(questionPrompt));
     }
 
     /// <summary>
@@ -583,18 +731,158 @@ public sealed class OrangeApp
     /// <param name="archiveId">归档主 agent 的完整存档 ID。</param>
     /// <param name="bridgeFactory">桥接工厂（VM 注入，复用当前桥接创建方式）。</param>
     /// <param name="ct">取消令牌。</param>
-    public void ActivateMainAgentArchive(string archiveId, Func<Agent, BridgeModuleBase> bridgeFactory, CancellationToken ct)
+    public Agent ActivateMainAgentArchive(string archiveId, Func<Agent, BridgeModuleBase> bridgeFactory, CancellationToken ct)
     {
         EnsureInitialized();
 
-        // 1. Shutdown 旧主 agent（含 Bridge.Cleanup + agent.Destroy）
-        Shutdown();
+        // 防重复激活：该 agentId 已有活跃实例（未销毁）时直接返回已有，不再 Load（否则读档重建保留原 Id
+        // 会触发 AgentRegistry.Id 冲突异常，且产生重复 AT）。激活/归档两区互斥——已激活的归档不应再被激活。
+        if (ArchiveIdFormatter.TryParse(archiveId, out var agentId, out _))
+        {
+            var existing = _mainAgents.FirstOrDefault(a => a.Id == agentId && !a.IsDestroyed);
+            if (existing is not null)
+                return existing;
+        }
 
-        // 2. LoadMainAgent 读档重建（含递归读档子 agent + RestoreFlowState + 挂载新桥接）
+        // 多 AT：激活 = 新增并存（不再 Shutdown 其他 AT）
         var agent = LoadMainAgent(archiveId, bridgeFactory);
 
-        // 3. 启动新桥接流程
-        Bridge!.Start(ct);
+        // 启动新桥接流程
+        GetBridge(agent.Id)?.Start(ct);
+        return agent;
+    }
+
+    /// <summary>
+    /// 嵌入归档子 agent（grill/归档子agent激活）：读档重建子 agent 嵌入 agent 树原父节点下
+    /// （空闲态，不启动 RunAsync、不接收用户输入，仅供阅读上下文）。**不替代主 agent**。
+    /// 增量操作：不触碰 MainAgent/Bridge/RunAsync。父侧 SubAgentBackendModule 数据不变
+    /// （ChildArchiveId/HasReport 原样保留，可再次保存归档、可再次被父经 LoadAgentArchive 唤醒）。
+    /// 递归嵌入父链：目标子 agent 的父（归档态）不在内存时，先递归嵌入父，再嵌入目标。
+    /// </summary>
+    /// <param name="archiveId">子 agent 完整存档 ID（{agentId}#{version}）。</param>
+    /// <returns>嵌入的子 agent（已注册 AgentRegistry）；父不可达时返回 null。</returns>
+    public Agent? EmbedChildAgent(string archiveId)
+    {
+        EnsureInitialized();
+        if (ArchiveStore is null)
+            return null;
+
+        var visited = new HashSet<string>(StringComparer.Ordinal);
+        return EmbedCore(archiveId, visited);
+    }
+
+    /// <summary>递归嵌入核心：防环 + 已在内存直接返回 + 父在内存直接嵌入 + 父不在内存递归嵌入父链。</summary>
+    private Agent? EmbedCore(string archiveId, HashSet<string> visited)
+    {
+        if (!visited.Add(archiveId) || visited.Count > 32)
+            return null; // 防环/防过深
+
+        // 1. 已在内存（含此前已嵌入）→ 直接返回现有实例，避免重复注册
+        if (TryFindRegistered(archiveId) is { } existing)
+            return existing;
+
+        // 2. 父在内存 → 直接嵌入
+        if (TryEmbed(archiveId) is { } embedded)
+            return embedded;
+
+        // 3. 父不在内存 → 读存档取 DelegationModule.parentAgentId → 在内存找父后端拿父存档 ID → 递归嵌入父链
+        var parentArchiveId = TryResolveParentArchiveId(archiveId);
+        if (parentArchiveId is null)
+            return null;
+
+        if (EmbedCore(parentArchiveId, visited) is null)
+            return null;
+
+        return TryEmbed(archiveId);
+    }
+
+    /// <summary>从存档 ID 解析 Agent.Id 并查 AgentRegistry（已注册则复用，防重复嵌入）。</summary>
+    private Agent? TryFindRegistered(string archiveId)
+    {
+        if (!ArchiveIdFormatter.TryParse(archiveId, out var agentId, out _))
+            return null;
+        return AgentRegistry.Get(agentId);
+    }
+
+    /// <summary>
+    /// 按子 agent Id 查询其归档存档 ID（反思目标解析用，IQ2=b 裁定）：
+    /// 遍历内存各 agent 的归档管理器句柄元数据，匹配 TargetAgentId==agentId 时返回其 ChildArchiveId（归档后写入句柄元数据）。
+    /// 未归档 / 主 agent / 内部委托返回 null。
+    /// </summary>
+    public string? TryGetChildArchiveId(Guid agentId)
+    {
+        foreach (var agent in AgentRegistry.GetAll())
+        {
+            var archiveManager = agent.AgentTask?.ArchiveManager;
+            if (archiveManager is null)
+                continue;
+            var meta = archiveManager.AllMetadata().FirstOrDefault(m => m.TargetAgentId == agentId);
+            if (meta is not null)
+                return meta.ChildArchiveId;
+        }
+        return null;
+    }
+
+    /// <summary>在归档管理器句柄元数据中找 ChildArchiveId==archiveId 的条目，经其父 agent 的 ArchiveSystem 嵌入读档。</summary>
+    private Agent? TryEmbed(string archiveId)
+    {
+        foreach (var agent in AgentRegistry.GetAll())
+        {
+            var archiveManager = agent.AgentTask?.ArchiveManager;
+            if (archiveManager is null)
+                continue;
+            var meta = archiveManager.AllMetadata().FirstOrDefault(m => m.ChildArchiveId == archiveId);
+            if (meta is not null)
+                return agent.Archive?.ArchiveSystem?.LoadForEmbed(archiveId);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// 从存档读 DelegationModule.parentAgentId → 在内存 agent 中找 ChildAgentId 匹配的后端 → 返回其 ChildArchiveId（父存档 ID）。
+    /// </summary>
+    private string? TryResolveParentArchiveId(string archiveId)
+    {
+        if (ArchiveStore is null)
+            return null;
+
+        var data = ArchiveStore.Load(archiveId);
+        if (data is null)
+            return null;
+
+        var modules = data.GetArray("modules");
+        if (modules is null)
+            return null;
+
+        Guid? parentAgentId = null;
+        foreach (var item in modules)
+        {
+            if (item is not JsonObject moduleObj)
+                continue;
+            if (moduleObj.GetNullableString("typeName") != "DelegationModule")
+                continue;
+            var moduleData = moduleObj.GetObject("data");
+            var parentStr = moduleData?.GetNullableString("parentAgentId");
+            if (Guid.TryParse(parentStr, out var id))
+            {
+                parentAgentId = id;
+                break;
+            }
+        }
+        if (parentAgentId is null)
+            return null;
+
+        foreach (var agent in AgentRegistry.GetAll())
+        {
+            var archiveManager = agent.AgentTask?.ArchiveManager;
+            if (archiveManager is null)
+                continue;
+            var meta = archiveManager.AllMetadata().FirstOrDefault(
+                m => m.TargetAgentId == parentAgentId.Value && !string.IsNullOrEmpty(m.ChildArchiveId));
+            if (meta is not null)
+                return meta.ChildArchiveId;
+        }
+        return null;
     }
 
     // ═══════════════════════════════════════════
@@ -625,6 +913,8 @@ public sealed class OrangeApp
         // screen-ops MCP Server（stdio，.NET 进程自动启动）
         // InternalTools=true：原子操作不注册到 ToolRegistry、不对 LLM 可见
         // LLM 只能通过 ExecuteActions/TakeScreenshot 编排调用，确保截图自动嵌入
+        // 布局假设（路径边界裁定 2026-08-09 QI6-b）：amsRoot 隐含 Ams 仓库根，
+        // 即 mcp-servers 工程位于 {amsRootDirectory}/mcp-servers/ 下。改动 amsRootDirectory 到非仓库目录时此 MCP 会失效。
         var screenOpsProjectPath = Path.Combine(amsRoot, "mcp-servers", "screen-ops", "ScreenOpsServer.csproj");
         McpServerRegistry.Register(new McpServerConfig
         {
@@ -644,8 +934,9 @@ public sealed class OrangeApp
     /// 执行逻辑 + 元数据 + 层2绑定，无条件注册（不随版本声明）。包管理注册链（S3）：注册内置包标签 → 扫描双产出 → 按包 RegisterPackage → BindExecutable。</summary>
     private static void RegisterEngineEssentialTools()
     {
-        // 内置包标签默认注册（默认标签 = 包名，I5）
-        FrameworkTagRegistry.RegisterTags(new[] { "basis", "ams" });
+        // 内置包标签默认注册（默认标签 = 包名，I5；ADR 0041 细粒度包拆分，含机制必需包）
+        FrameworkTagRegistry.RegisterTags(
+            EngineToolCatalog.Packages.Keys.Concat(new[] { "delegation", "internal-delegation", "reflection" }));
 
         var collected = new List<ToolMetadata>();
         var scanner = new ToolReflectionScanner(
@@ -740,5 +1031,109 @@ public sealed class OrangeApp
 
         // 从全局注册表全量拉取框架级全局静态工具（不做白名单过滤，可见性由可见性机制检查）
         agent.ToolRegistry!.LoadFrameworkTools();
+    }
+
+    /// <summary>
+    /// 旧管理者归档一次性迁移（S7c，2026-08-24，7-4=b 裁定）——把 .ams/managers/ 迁移到常规归档 .ams/archives/
+    /// （剥离 isManager 标记）。迁移完成后重命名源目录为 .migrated（幂等标记，保留源数据防误删）。
+    /// 迁移完成后由后续 LoadOrRebuildArchiveIndex 扫描重建 index.json，旧管理者归档可经 ListMainAgents 列出、激活复用。
+    /// 迁移失败不阻塞启动（保留源目录供下次重试）。
+    /// </summary>
+    private void MigrateLegacyManagers()
+    {
+        if (ArchiveStore is not FileSystemArchiveStore fs)
+            return; // 非文件系统存储无旧管理者目录
+
+        // 路径与存档后端同源（review 修复：旧 .ams/managers 与 .ams/archives 均位于 fs.BaseDirectory 的父目录 .ams 下，
+        // 不能硬编码 workspaceRoot，否则自定义 archiveStorePath 时迁移成果不可见）
+        var amsDir = Path.GetDirectoryName(fs.BaseDirectory)!;
+        var managersRoot = Path.Combine(amsDir, "managers");
+        if (!Directory.Exists(managersRoot))
+            return;
+
+        try
+        {
+            var archivesRoot = fs.BaseDirectory;
+            Directory.CreateDirectory(archivesRoot);
+
+            // 只迁移 Guid 命名的管理者子目录内的 JSON（保留相对路径；跳过顶层散文件如 managers-index.json，避免游离文件，N4 修复）
+            foreach (var mgrDir in Directory.EnumerateDirectories(managersRoot))
+            {
+                if (!Guid.TryParse(Path.GetFileName(mgrDir), out _))
+                    continue;
+
+                foreach (var file in Directory.EnumerateFiles(mgrDir, "*.json", SearchOption.AllDirectories))
+                {
+                    var relPath = Path.GetRelativePath(managersRoot, file);
+                    var json = File.ReadAllText(file);
+                    var node = JsonNode.Parse(json)?.AsObject();
+                    if (node is null)
+                    {
+                        // 损坏 JSON 跳过并警告（N5 修复：不静默写回含 isManager 的未剥离内容；数据保留在源目录 .migrated）
+                        Console.Error.WriteLine($"[OrangeApp] 旧管理者归档迁移：跳过损坏 JSON（{relPath}），数据保留待人工处理");
+                        continue;
+                    }
+                    node.Remove("isManager"); // 剥离 isManager 标记（常规归档无此标记）
+
+                    var dstPath = Path.Combine(archivesRoot, relPath);
+                    if (File.Exists(dstPath))
+                        continue; // GUID/版本冲突：跳过不覆盖
+                    Directory.CreateDirectory(Path.GetDirectoryName(dstPath)!);
+                    File.WriteAllText(dstPath, node.ToJsonString());
+                }
+            }
+
+            // 迁移完成：重命名源目录（幂等标记；不删除，防未迁移条目数据丢失）。
+            // 若 .migrated 已存在（上次半途失败/人工残留），视为已迁移，清理源目录残留即可。
+            var migratedPath = managersRoot + ".migrated";
+            if (Directory.Exists(migratedPath))
+            {
+                Directory.Delete(managersRoot, recursive: true);
+                return;
+            }
+            Directory.Move(managersRoot, migratedPath);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[OrangeApp] 旧管理者归档迁移失败（不阻塞启动，下次重试）: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 主 agent 间委托通道能力统一注册（S1，2026-08-24）：空壳多委托容器 + 主 agent grill 模块 + 常驻工具经 Role 运行时扩展白名单注入。
+    /// CreateMainAgent / LoadMainAgent 共用。
+    /// </summary>
+    private static void RegisterMainAgentDelegationCapabilities(Agent agent)
+    {
+        // 空壳多委托容器（主 agent 接受委托的槽容器）。
+        // 读档场景：DelegationModule 已由 ArchiveSystem.DeserializeModules 反射重建（含贡献者注册），跳过；新建场景：注册空壳。
+        if (agent.GetModule<DelegationModule>() is null)
+        {
+            var delegation = new DelegationModule();
+            delegation.Register(agent);
+            agent.ContextManager!.RegisterContributor(delegation);
+            agent.ToolRegistry!.RegisterVisibilityContributor(delegation);
+        }
+
+        // 主 agent 间委托的 grill 编排模块
+        if (agent.GetModule<MainAgentGrillModule>() is null)
+        {
+            var grill = new MainAgentGrillModule();
+            grill.Register(agent);
+        }
+
+        // AT 标题模块（S6）
+        if (agent.GetModule<AtTitleModule>() is null)
+        {
+            var titleModule = new AtTitleModule();
+            titleModule.Register(agent);
+        }
+
+        // 常驻工具经 Role 运行时扩展白名单注入（可见性 I1-c；工具本体于 S2/S6 注册，此处仅注入名）
+        agent.Role!.ExtraAllowedToolNames.Add("delegation_ListMainAgents");
+        agent.Role!.ExtraAllowedToolNames.Add("delegation_SetAtTitle");
+
+        // doc-write 文档写入工具可见性（主 agent 专用；贡献者独立于 Role 切换，阶段切换天然保持）
+        agent.ToolRegistry!.RegisterVisibilityContributor(new DocWriteVisibilityContributor());
     }
 }

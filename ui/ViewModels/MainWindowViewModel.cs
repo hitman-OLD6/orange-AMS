@@ -1,16 +1,19 @@
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Text;
 using System.Text.Json.Nodes;
 
 using Avalonia.Controls;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 
 using Orange.Ams;
 using Orange.Ams.App;
 using Orange.Ams.Assets;
 using Orange.Ams.UI.Bridges;
 using Orange.Ams.UI.Editing;
+using Orange.Ams.UI.Rendering;
 using Orange.Ams.UI.Signals;
 using Orange.Ams.UI.Views;
 
@@ -50,41 +53,45 @@ public sealed class MainWindowViewModel : ViewModelBase
     private readonly CancellationTokenSource _cts = new();
     private string _inputText = string.Empty;
     private bool _isBusy;
-    private MainViewMode _viewMode = MainViewMode.Home;
+    private Guid _selectedAtId; // 当前选中 AT 的主 agent Id；Guid.Empty = 未选（中右合并面板）
+    private bool _isEntryRoleList; // 新建任务面板内部子态：false=按钮态，true=入口 Role 列表态
     private Guid _currentAgentId;
     private string? _currentArchiveId; // S6：当前选中归档节点的 archiveId（激活用）
     private bool _currentIsArchived; // S6：当前选中是否为归档节点
+    private bool _currentIsSubAgent; // grill/归档子agent激活：当前选中归档节点是否为子 agent（DelegationTypeId 非空）
+    private string? _lastSelectedRoleId; // Role 切换检测：当前选中 agent 的 RoleId 基线（AgentSelectedSignal 重置，AgentTreeChangedSignal 对比）
     private ArchiveViewerViewModel? _archiveViewer; // S7：当前归档查看器 VM（单开模式）
     private Window? _archiveViewerWindow; // 归档查看器窗口引用（激活时需关闭）
     private FollowModeController? _followMode; // 跟随模式控制器（对话视图生命周期）
     private bool _isFollowModeEnabled; // 跟随模式开关（内存态，初始来自配置）
+    private readonly Dictionary<Guid, AtConversationContext> _atContexts = new(); // per-AT 上下文（全部驻留）
+    private AtConversationContext? _currentContext; // 当前选中 AT 的上下文
+    private string _contextStatsText = "上下文 ≈ — tokens（估算）"; // 上下文窗口占用量统计条文本
+    private ConversationListViewModel? _canSubmitSource; // 当前订阅 Items 变化的对话 VM（供 CanSubmit 重算）
 
-    /// <summary>主窗口视图模式（三态）。</summary>
-    public MainViewMode ViewMode
-    {
-        get => _viewMode;
-        private set
-        {
-            if (SetProperty(ref _viewMode, value))
-            {
-                RaisePropertyChanged(nameof(IsHomeView));
-                RaisePropertyChanged(nameof(IsNewAgentMenuView));
-                RaisePropertyChanged(nameof(IsConversationView));
-                // 离开主界面时清空状态消息
-                if (value != MainViewMode.Home)
-                    HomeStatusMessage = null;
-            }
-        }
-    }
+    /// <summary>是否已选中 AT（左栏显示 agent 树 + 中右显示对话 + Inspector）。</summary>
+    public bool IsConversationView => _selectedAtId != Guid.Empty;
 
-    /// <summary>是否为主界面（归档列表 + 新建按钮）。</summary>
-    public bool IsHomeView => ViewMode == MainViewMode.Home;
+    /// <summary>是否未选 AT（左栏显示 AT 栏 + 中右显示合并新建任务面板）。</summary>
+    public bool IsNewTaskPanelView => _selectedAtId == Guid.Empty;
 
-    /// <summary>是否为新建 Agent 菜单。</summary>
-    public bool IsNewAgentMenuView => ViewMode == MainViewMode.NewAgentMenu;
+    /// <summary>新建任务面板是否处于入口 Role 列表态（false = 按钮态）。</summary>
+    public bool IsEntryRoleListView => IsNewTaskPanelView && _isEntryRoleList;
 
-    /// <summary>是否为对话视图。</summary>
-    public bool IsConversationView => ViewMode == MainViewMode.Conversation;
+    /// <summary>新建任务面板是否处于按钮态（false = 入口 Role 列表态）。</summary>
+    public bool IsNewTaskButtonView => IsNewTaskPanelView && !_isEntryRoleList;
+
+    /// <summary>左栏 AT 栏透明度（未选 AT=1，选中=0；配合 Transitions 平滑切换，B4）。</summary>
+    public double AtPanelOpacity => IsNewTaskPanelView ? 1 : 0;
+
+    /// <summary>左栏 agent 树透明度（选中 AT=1，未选=0）。</summary>
+    public double AgentTreeOpacity => IsConversationView ? 1 : 0;
+
+    /// <summary>中右合并面板透明度（未选 AT=1，选中=0）。</summary>
+    public double NewTaskPanelOpacity => IsNewTaskPanelView ? 1 : 0;
+
+    /// <summary>中右对话+Inspector 透明度（选中 AT=1，未选=0）。</summary>
+    public double ConversationOpacity => IsConversationView ? 1 : 0;
 
     /// <summary>跟随模式开关（"视图"菜单勾选）。初始值来自配置文件，运行时切换为内存态（不写回配置）。</summary>
     public bool IsFollowModeEnabled
@@ -109,24 +116,53 @@ public sealed class MainWindowViewModel : ViewModelBase
     }
 
     public AgentTreeViewModel AgentTree { get; } = new();
-    public ConversationListViewModel Conversation { get; } = new();
     public InspectorViewModel Inspector { get; } = new();
+
+    /// <summary>AT 栏 VM（上区激活 + 下区归档）。</summary>
+    public AtPanelViewModel AtPanel { get; } = new();
+
+    /// <summary>当前选中 AT 的对话列表（未选 AT 时返回空占位，供 axaml 绑定避免 null）。</summary>
+    public ConversationListViewModel Conversation => _currentContext?.Conversation ?? EmptyConversation;
+
+    /// <summary>空对话占位（未选 AT 时中右为合并面板，对话不可见，仅防 null 绑定）。</summary>
+    private static readonly ConversationListViewModel EmptyConversation = new();
+
+    /// <summary>当前选中 agent Id（只读，供 UI 层订阅做滚动记录保存/恢复）。所有切换路径（用户手动/跟随模式）统一维护。</summary>
+    public Guid CurrentAgentId => _currentAgentId;
 
     public string InputText
     {
         get => _inputText;
-        set => SetProperty(ref _inputText, value);
+        set
+        {
+            if (SetProperty(ref _inputText, value))
+                RaisePropertyChanged(nameof(CanSubmit));
+        }
+    }
+
+    /// <summary>上下文窗口占用量统计条文本（估算 token 量，每次请求后由 ContextStatsSignal 更新）。</summary>
+    public string ContextStatsText
+    {
+        get => _contextStatsText;
+        private set => SetProperty(ref _contextStatsText, value);
     }
 
     /// <summary>S8：当前选中 agent 是否繁忙（运行中）。由 AgentSelectedSignal 设置，FlowIdleSignal/FlowInterruptedSignal 清除。</summary>
     public bool IsBusy
     {
         get => _isBusy;
-        private set => SetProperty(ref _isBusy, value);
+        private set
+        {
+            if (SetProperty(ref _isBusy, value))
+                RaisePropertyChanged(nameof(CanSubmit));
+        }
     }
 
     /// <summary>S8：按钮固定显示"发送"（中断移到左栏）。</summary>
     public string SubmitButtonText => "发送";
+
+    /// <summary>发送按钮启用态：非忙且（有输入 或 空输入可续跑——最后一条为 User/ToolCall）。</summary>
+    public bool CanSubmit => !IsBusy && (!string.IsNullOrWhiteSpace(InputText) || Conversation.CanResume);
 
     public MainWindowViewModel()
     {
@@ -144,22 +180,51 @@ public sealed class MainWindowViewModel : ViewModelBase
 
         if (node is null)
         {
-            _currentAgentId = Guid.Empty;
             _currentArchiveId = null;
             _currentIsArchived = false;
+            _currentIsSubAgent = false;
             IsBusy = false;
             _bridge?.SelectAgent(null, false, null);
+            SetCurrentAgent(Guid.Empty);
         }
         else
         {
-            _currentAgentId = node.AgentId;
             _currentArchiveId = node.ArchiveId;
             _currentIsArchived = node.IsArchived;
-            // S8：选中 agent 时查询状态设置 IsBusy
-            IsBusy = !node.IsArchived && node.State == AgentNodeState.Active;
+            // grill/归档子agent激活：归档子 agent 判据 = DelegationTypeId 非空（主 agent 归档为空）。
+            _currentIsSubAgent = node.IsArchived && !string.IsNullOrEmpty(node.DelegationTypeId);
+            // S8：选中 agent 时查询状态设置 IsBusy（R1：暂停态视为可操作窗口，不置忙）
+            IsBusy = !node.IsArchived && node.IsRunning && !node.IsPaused;
             _bridge?.SelectAgent(node.AgentId, node.IsArchived, node.ArchiveId);
+            // 滚动记录键：归档节点无对话列表，置 Guid.Empty（不关联滚动记录）
+            SetCurrentAgent(node.IsArchived ? Guid.Empty : node.AgentId);
         }
     }
+
+    /// <summary>统一更新 CurrentAgentId（幂等，仅变化时通知），供用户手动 + 跟随模式 + 内核被动同步全路径复用。</summary>
+    private void SetCurrentAgent(Guid id)
+    {
+        if (_currentAgentId != id)
+        {
+            _currentAgentId = id;
+            RaisePropertyChanged(nameof(CurrentAgentId));
+        }
+    }
+
+    /// <summary>重绑 CanSubmit 依赖的 Items 变化订阅（切换 AT 时 Conversation 换实例）。</summary>
+    private void RebindCanSubmitSource()
+    {
+        var next = _currentContext?.Conversation;
+        if (_canSubmitSource == next) return;
+        if (_canSubmitSource is not null)
+            _canSubmitSource.ItemsChanged -= OnConversationItemsChanged;
+        _canSubmitSource = next;
+        if (next is not null)
+            next.ItemsChanged += OnConversationItemsChanged;
+        RaisePropertyChanged(nameof(CanSubmit));
+    }
+
+    private void OnConversationItemsChanged() => RaisePropertyChanged(nameof(CanSubmit));
 
     /// <summary>保存主 agent 树（归档）。由 Inspector"保存"按钮调用。</summary>
     public void SaveMainAgent()
@@ -172,42 +237,48 @@ public sealed class MainWindowViewModel : ViewModelBase
             Conversation.AddNotice("保存失败");
     }
 
-    /// <summary>激活当前选中的归档主 agent（R6）。由 Inspector"激活"按钮调用。</summary>
+    /// <summary>激活当前选中的归档 agent（R6 + grill/归档子agent激活 分流）。
+    /// 归档主 agent：走 ActivateMainAgentArchive（替代读档）；归档子 agent：走 EmbedChildAgent（嵌入原父节点，空闲态）。
+    /// 由 Inspector"激活"按钮调用。</summary>
     public void ActivateSelectedArchive()
     {
         if (_app is null || _currentArchiveId is null) return;
-        // M-12：激活后必须重新取新桥接 + 重新订阅 + 刷新树 + 切视图（复用 ActivateArchive 收尾），
-        // 否则信号全部丢失，激活归档后 UI 完全不刷新。
-        try
+
+        // 归档子 agent：嵌入读档——读档重建 + 挂回原父节点（空闲态，不替代主 agent），自动选中展示上下文
+        if (_currentIsSubAgent)
         {
-            // S8/Q12：激活编排归 OrangeApp，VM 传入 bridgeFactory 复用当前桥接工厂模式
-            _app.ActivateMainAgentArchive(_currentArchiveId, CreateAvaloniaBridge, _cts.Token);
-        }
-        catch (Exception)
-        {
+            Agent? child;
+            try
+            {
+                child = _app.EmbedChildAgent(_currentArchiveId);
+            }
+            catch (Exception)
+            {
+                child = null;
+            }
+
+            if (child is null || child.IsDestroyed)
+            {
+                Conversation.AddNotice("激活失败：找不到该归档对应的父 agent，或存档不存在。");
+                return;
+            }
+
+            _bridge?.RefreshTree();
+            // 激活后自动选中嵌入的子 agent（展示其对话上下文）
+            _bridge?.SelectAgent(child.Id, false, null);
             return;
         }
 
-        // 初始化 VM 订阅 + 刷新树 + 切换视图（ActivateMainAgentArchive 已完成 Shutdown + LoadMainAgent + Bridge.Start）
-        _bridge = (AvaloniaBridgeModule)_app.Bridge!;
-        AttachToBridge();
-        _bridge.RefreshTree();
-        // F-修复：激活归档后自动选中主 agent 节点——SelectAgent 触发 HistoryLoadedSignal/AgentInfoSignal，
-        // 否则对话历史不加载（需发消息/手动刷新才显示）
-        if (_app.MainAgent is { IsDestroyed: false } main)
-            _bridge.SelectAgent(main.Id, false, null);
-        ViewMode = MainViewMode.Conversation;
-    }
-
-    /// <summary>创建 Avalonia 桥接的工厂方法（供 ActivateMainAgentArchive 注入）。</summary>
-    private static Orange.Ams.Bridges.BridgeModuleBase CreateAvaloniaBridge(Agent agent)
-    {
-        return new AvaloniaBridgeModule();
+        // 归档主 agent：激活 = 新增并存 AT（S1），创建上下文并自动选中（进入对话视图）
+        ActivateArchiveById(_currentArchiveId);
     }
 
     /// <summary>选中对话条目：转发到桥接 SelectChatItem 门户，不再自动进入编辑器。需通过"编辑"按钮手动触发。</summary>
     public void SelectChatItem(ChatItemViewModel item)
     {
+        // 单选互斥：选条目 -> 清除 agent 树选中视觉高亮（不动 CurrentAgentId/对话上下文）
+        AgentTree.ClearSelectionVisual();
+
         _bridge?.SelectChatItem(item);
 
         // S10：选条目 -> 清除模块选中 + 记录当前选中条目
@@ -249,18 +320,82 @@ public sealed class MainWindowViewModel : ViewModelBase
         Inspector.BeginModuleEdit(_bridge, _currentAgentId, module, IsBusy);
     }
 
+    /// <summary>删除可删除模块（可删除模块列表点击触发，二次确认后执行）。删除后刷新列表防空引用。</summary>
+    public void DeleteModule(DeletableModuleDto module)
+    {
+        if (_bridge is null || _currentAgentId == Guid.Empty) return;
+
+        var result = _bridge.DeleteModule(_currentAgentId, module.ModuleTypeId);
+        if (result.Success)
+        {
+            Inspector.SwitchToMonitor();
+            // Q8：删除后刷新列表防空引用
+            _bridge.RefreshCurrentAgent(_currentAgentId);
+        }
+        else
+        {
+            Inspector.ShowDeleteError(result.Error);
+        }
+    }
+
     /// <summary>当前选中的模块 DTO（S10 单选模型状态）。</summary>
     private EditableModuleDto? _selectedModule;
 
-    /// <summary>主 VM 信号分发：仅处理流程级信号。</summary>
+    /// <summary>主 VM 信号分发：AtId 分流——后台 AT 信号仅更新 AT 栏状态点，前台信号进入流程级处理。</summary>
     private void OnSignal(UiSignal signal)
     {
+        // S7：AtId 分流。后台 AT（非当前选中）信号不打扰前台，仅刷新 AT 栏状态点。
+        if (signal.AtId != Guid.Empty && signal.AtId != _selectedAtId)
+        {
+            RefreshAtItemState(signal.AtId);
+            return;
+        }
+
         switch (signal)
         {
+            case AgentSelectedSignal sel:
+                // 滚动记录键同步：SyncSelection（跟随模式/内核自动选中）不经 OnSelectedNodeChanged，此处统一更新 CurrentAgentId
+                SetCurrentAgent(sel.IsArchived ? Guid.Empty : sel.AgentId);
+                // per-AT 记忆：同步选中 agent 到当前上下文（切走再切回恢复原位）
+                if (_currentContext is not null && !sel.IsArchived && sel.AgentId != Guid.Empty)
+                    _currentContext.SelectedAgentId = sel.AgentId;
+                // Role 切换检测基线：重置为当前选中 agent 的 RoleId（避免切换 agent 后误触发刷新）
+                if (!sel.IsArchived && sel.AgentId != Guid.Empty)
+                    _lastSelectedRoleId = _bridge?.GetAgentRoleId(sel.AgentId);
+                else
+                    _lastSelectedRoleId = null;
+                // 上下文窗口占用量统计：切换 agent 后重置为占位（等该 agent 下次请求更新，避免显示旧值）
+                ContextStatsText = "上下文 ≈ — tokens（估算）";
+                break;
             case FlowIdleSignal idle:
                 // FQ5：仅当前选中 agent 的 Idle 信号清除 IsBusy
                 if (idle.AgentId == _currentAgentId)
                     IsBusy = false;
+                break;
+            case FlowPausedSignal paused:
+                // R1：暂停 = 编辑安全窗口——仅当前选中 agent 清除 IsBusy（允许模块/对话历史编辑）
+                if (paused.AgentId == _currentAgentId)
+                    IsBusy = false;
+                break;
+            case AgentTreeChangedSignal:
+                // R1：暂停/恢复/运行状态变化统一驱动 IsBusy 重算（覆盖恢复后重新运行、暂停后允许编辑等路径）
+                if (_currentAgentId != Guid.Empty && !_currentIsArchived)
+                {
+                    var state = _bridge?.GetDisplayState(_currentAgentId);
+                    IsBusy = (state is AgentNodeState.Active or AgentNodeState.WaitingHandles) && !(_bridge?.IsAgentPaused(_currentAgentId) ?? false);
+                }
+                // Role 切换检测（grill 对齐者 SwitchToImplementation 切 Role）：Role 变化 → 刷新对话 + Inspector。
+                // 树名经 RebuildFromDto 已更新，但选中节点 NodeKey 不变 → SyncSelection 不触发 → SelectAgent/RefreshCurrentAgent 不调用 →
+                // 对话/Inspector 仍显示对齐阶段旧内容。对比 _lastSelectedRoleId 检测变化并主动刷新。
+                if (_currentAgentId != Guid.Empty && !_currentIsArchived)
+                {
+                    var roleId = _bridge?.GetAgentRoleId(_currentAgentId);
+                    if (roleId is not null && roleId != _lastSelectedRoleId)
+                    {
+                        _lastSelectedRoleId = roleId;
+                        _bridge?.RefreshCurrentAgent(_currentAgentId);
+                    }
+                }
                 break;
             case FlowInterruptedSignal interrupted:
                 // S8+FQ5：仅当前选中 agent 的中断信号处理
@@ -270,7 +405,196 @@ public sealed class MainWindowViewModel : ViewModelBase
                     InputText = string.Empty; // S8：中断后清空输入框
                 }
                 break;
+            case ContextStatsSignal stats:
+                // 上下文窗口占用量统计：仅当前选中 agent 的统计信号更新统计条
+                if (stats.AgentId == _currentAgentId)
+                    ContextStatsText = FormatContextStats(stats.Stats);
+                break;
         }
+    }
+
+    /// <summary>格式化上下文窗口统计条文本（token 量 + 消息数 + 工具数）。</summary>
+    private static string FormatContextStats(ContextStatsDto stats)
+    {
+        if (stats.EstimatedTokens <= 0)
+            return "上下文 ≈ — tokens（估算）";
+        var tokens = stats.EstimatedTokens >= 1000
+            ? $"{stats.EstimatedTokens / 1000.0:0.0}k"
+            : stats.EstimatedTokens.ToString();
+        return $"上下文 ≈ {tokens} tokens · {stats.MessageCount} 消息 · {stats.ToolCount} 工具（估算）";
+    }
+
+    // ═══════════════════════════════════════════════════════════
+    //  AT 中心化：选中/切换/生命周期（S4-S7）
+    // ═══════════════════════════════════════════════════════════
+
+    /// <summary>刷新 AT 栏激活区条目状态点（经该 AT 桥接门户读运行态，反腐蚀层）。</summary>
+    private void RefreshAtItemState(Guid atId)
+    {
+        var item = AtPanel.ActiveItems.FirstOrDefault(a => a.AtId == atId);
+        if (item is null || _app is null) return;
+        var bridge = _app.GetBridge(atId) as AvaloniaBridgeModule;
+        if (bridge is null) return;
+        item.State = bridge.GetDisplayState(atId);
+    }
+
+    /// <summary>刷新 AT 栏（上区激活 AT 从 OrangeApp.MainAgents + 下区归档 AT 从 index.json 填充）。</summary>
+    public void RefreshAtPanel()
+    {
+        AtPanel.ActiveItems.Clear();
+        AtPanel.ArchivedItems.Clear();
+        if (_app is null) return;
+
+        // 上区：激活 AT（主 agent AT；反思 agent 等内部派生 AT 不入栏——E 裁定）
+        foreach (var agent in _app.MainAgents)
+        {
+            if (agent.IsDestroyed) continue;
+            var roleName = RoleDefinitionRegistry.Get(agent.Role?.RoleId ?? "")?.Name
+                ?? agent.Role?.RoleId ?? "主 Agent";
+            var title = agent.GetModule<AtTitleModule>()?.Title;
+            AtPanel.ActiveItems.Add(new AtItemViewModel
+            {
+                AtId = agent.Id,
+                DisplayName = !string.IsNullOrEmpty(title) ? title! : roleName,
+                AgentType = agent.Role?.RoleId ?? "",
+                IsActive = true,
+            });
+        }
+
+        // 下区：归档 AT（复用 ArchiveItems 数据源，排除已激活的 agentId——激活/归档两区互斥，
+        // 防止归档条目激活后仍留在下区可被重复激活）
+        var activeIds = _app.MainAgents.Where(a => !a.IsDestroyed).Select(a => a.Id).ToHashSet();
+        foreach (var item in ArchiveItems)
+        {
+            if (activeIds.Contains(item.AgentId))
+                continue;
+            AtPanel.ArchivedItems.Add(new AtItemViewModel
+            {
+                AtId = item.AgentId,
+                DisplayName = !string.IsNullOrEmpty(item.Title) ? item.Title : item.DisplayName,
+                AgentType = item.AgentType,
+                IsActive = false,
+                LastArchivedAt = item.LastArchivedAt,
+                LatestArchiveId = item.LatestArchiveId,
+                IsAuto = item.IsAuto,
+            });
+        }
+    }
+
+    /// <summary>创建 per-AT 上下文（Conversation 订阅自身 bridge + 主 VM 订阅用于分流/AT 栏）。不 Start。</summary>
+    private AtConversationContext CreateAtContext(Guid mainAgentId)
+    {
+        var bridge = (AvaloniaBridgeModule)_app!.GetBridge(mainAgentId)!;
+        var ctx = new AtConversationContext(mainAgentId, bridge);
+        ctx.Conversation.Initialize(bridge); // per-AT 对话隔离：订阅自己的 bridge
+        bridge.SignalEmitted += OnSignal;    // 主 VM 订阅：AT 栏状态 + 前台分流
+        _atContexts[mainAgentId] = ctx;
+        return ctx;
+    }
+
+    /// <summary>选中 AT：切桥接 + 绑子 VM + 恢复 per-AT 记忆（草稿 + 选中 agent）。纯视图切换，不销毁其他 AT。</summary>
+    public void SelectAt(Guid mainAgentId)
+    {
+        if (_app is null || !_atContexts.TryGetValue(mainAgentId, out var ctx)) return;
+
+        // 已是当前选中 AT：无需重复切换（防重复订阅）
+        if (_selectedAtId == mainAgentId && _bridge == ctx.Bridge)
+            return;
+
+        // 保存旧 context 草稿（切走前）
+        if (_currentContext is not null && _currentContext != ctx)
+            _currentContext.Draft = InputText;
+
+        // 切桥接：先退订旧桥接（若切换到不同 AT）
+        if (_bridge is not null && _bridge != ctx.Bridge)
+            DetachFromBridge(_bridge);
+
+        _bridge = ctx.Bridge;
+        _currentContext = ctx;
+        RebindCanSubmitSource();
+
+        if (_selectedAtId != mainAgentId)
+        {
+            _selectedAtId = mainAgentId;
+            _isEntryRoleList = false;
+            RaiseViewModeChanged();
+        }
+
+        // 绑子 VM（AgentTree/Inspector 订阅当前桥接）+ 拉当前树快照
+        AttachToBridge(ctx.Bridge);
+        ctx.Bridge.RefreshTree();
+
+        // 恢复草稿
+        InputText = ctx.Draft;
+
+        // 恢复选中 agent：per-AT 记忆（上次选中的 agent），否则主 agent
+        var restoreAgentId = ctx.SelectedAgentId != Guid.Empty ? ctx.SelectedAgentId : mainAgentId;
+        var targetAgent = AgentRegistry.Get(restoreAgentId);
+        if (targetAgent is null || targetAgent.IsDestroyed)
+            restoreAgentId = mainAgentId;
+        ctx.Bridge.SelectAgent(restoreAgentId, false, null);
+
+        // 刷新 AT 栏状态点
+        RefreshAtItemState(mainAgentId);
+    }
+
+    /// <summary>返回 AT 栏（纯视图切换，不销毁当前 AT——R3/R6）。</summary>
+    public void DeselectAt()
+    {
+        // 保存草稿
+        if (_currentContext is not null)
+            _currentContext.Draft = InputText;
+
+        // 退订当前桥接（AgentTree/Inspector/跟随模式）
+        if (_bridge is not null)
+            DetachFromBridge(_bridge);
+
+        _bridge = null;
+        _currentContext = null;
+        RebindCanSubmitSource();
+        _selectedAtId = Guid.Empty;
+        _isEntryRoleList = false;
+        IsBusy = false;
+        SetCurrentAgent(Guid.Empty);
+        RaiseViewModeChanged();
+    }
+
+    /// <summary>销毁 AT 上下文（右键"销毁并归档"调用，S3 内核已归档+销毁，此处清理 UI 侧）。</summary>
+    private void DestroyAtContext(Guid mainAgentId)
+    {
+        if (!_atContexts.TryGetValue(mainAgentId, out var ctx)) return;
+        ctx.Conversation.Shutdown();
+        ctx.Bridge.SignalEmitted -= OnSignal;
+        _atContexts.Remove(mainAgentId);
+    }
+
+    /// <summary>右键"销毁并归档"：内核 stop+归档+销毁（S3），UI 清理 context + 若为当前选中则落未选态。</summary>
+    public void DestroyAndArchiveAt(Guid mainAgentId)
+    {
+        if (_app is null) return;
+
+        var wasSelected = _selectedAtId == mainAgentId;
+        if (wasSelected)
+            DeselectAt();
+
+        _app.DestroyAgentTask(mainAgentId);
+        DestroyAtContext(mainAgentId);
+        RefreshArchiveList();
+        RefreshAtPanel();
+    }
+
+    /// <summary>通知视图模式派生属性变化。</summary>
+    private void RaiseViewModeChanged()
+    {
+        RaisePropertyChanged(nameof(IsConversationView));
+        RaisePropertyChanged(nameof(IsNewTaskPanelView));
+        RaisePropertyChanged(nameof(IsEntryRoleListView));
+        RaisePropertyChanged(nameof(IsNewTaskButtonView));
+        RaisePropertyChanged(nameof(Conversation));
+        RaisePropertyChanged(nameof(AtPanelOpacity));
+        RaisePropertyChanged(nameof(AgentTreeOpacity));
+        RaisePropertyChanged(nameof(NewTaskPanelOpacity));
+        RaisePropertyChanged(nameof(ConversationOpacity));
     }
 
     /// <summary>S8：中断指定 agent（由左栏中断按钮调用）。</summary>
@@ -279,14 +603,61 @@ public sealed class MainWindowViewModel : ViewModelBase
         _bridge?.Interrupt(agentId);
     }
 
-    /// <summary>S8：提交消息（fire-and-forget）。中栏按钮纯发送，中断移到左栏。</summary>
+    /// <summary>R8：全局中止并归档（"立即退出"菜单）——根句柄同步 Stop + 写项目级归档目录。</summary>
+    public void GlobalStop()
+    {
+        _bridge?.GlobalStop();
+    }
+
+    /// <summary>R8：全局异步中断并归档（"完成当前任务后退出"菜单）——根句柄 Prestop 后归档整树。</summary>
+    public async Task GlobalPrestop()
+    {
+        if (_bridge is not null)
+            await _bridge.GlobalPrestop();
+    }
+
+    /// <summary>R8：全部立即退出（"立即退出全部"菜单）——遍历所有 AT 全局 stop（同步中止，各 AT 空闲后内核自动归档，不销毁）。</summary>
+    public void GlobalStopAll()
+    {
+        _app?.GlobalStopAll();
+    }
+
+    /// <summary>R8：全部完成后退出（"完成全部任务后退出"菜单）——遍历所有 AT 全局 prestop（异步无损失，兄弟 AT 并发，不销毁）。</summary>
+    public async Task GlobalPrestopAll()
+    {
+        if (_app is not null)
+            await _app.GlobalPrestopAll();
+    }
+
+    /// <summary>R8：单 agent Stop（agent 按钮，DTO CanStop 驱动）——仅可归档运行态显示。</summary>
+    public void StopAgent(Guid agentId)
+    {
+        _bridge?.StopAgent(agentId);
+    }
+
+    /// <summary>R1：切换暂停/恢复（合并状态点按钮点击）。已暂停 → 恢复；运行中 → 暂停。级联传播由桥接门户承担。</summary>
+    public void ToggleAgentPause(Guid agentId)
+    {
+        if (_bridge is null || agentId == Guid.Empty) return;
+        if (_bridge.IsAgentPaused(agentId))
+            _bridge.ResumeAgent(agentId);
+        else
+            _bridge.PauseAgent(agentId);
+    }
+
+    /// <summary>S8：提交消息（fire-and-forget）。空输入时走静默重试续跑（不写历史），非空走正常提交。</summary>
     public Task SubmitAsync(string text)
     {
-        if (_bridge is null || string.IsNullOrWhiteSpace(text)) return Task.CompletedTask;
+        if (_bridge is null) return Task.CompletedTask;
 
         InputText = string.Empty;
         IsBusy = true;
-        _bridge.Submit(text); // fire-and-forget
+
+        if (string.IsNullOrWhiteSpace(text))
+            _bridge.RequestRetry(); // 无损续跑：不写对话历史
+        else
+            _bridge.Submit(text); // fire-and-forget
+
         return Task.CompletedTask;
     }
 
@@ -295,7 +666,10 @@ public sealed class MainWindowViewModel : ViewModelBase
     {
         _app = app;
         IsFollowModeEnabled = app.Config.EnableFollowMode; // 跟随模式默认来自配置（首次进入对话视图前确定）
+        // 主通道新建/激活目标 AT 的默认桥接工厂（S2，2026-08-24）：MainAgentProvision 回调经此创建 Avalonia 桥接
+        app.DefaultBridgeFactory = _ => new AvaloniaBridgeModule();
         RefreshArchiveList();
+        RefreshAtPanel();
         RefreshEntryRoles();
         _app.Assets.AssetsReloaded += OnAssetsReloaded;
     }
@@ -305,6 +679,7 @@ public sealed class MainWindowViewModel : ViewModelBase
     {
         RefreshEntryRoles();
         RefreshArchiveList();
+        RefreshAtPanel();
     }
 
     /// <summary>顶层菜单：重新加载资产（版本号校对 + 三级校验）。冲突时提示并回主界面（P5-UI-5 Q3 裁决）。</summary>
@@ -326,7 +701,7 @@ public sealed class MainWindowViewModel : ViewModelBase
         {
             HomeStatusMessage = "资产已重新加载。";
             // m-10：停留对话视图时 Home 状态条不可见——对话区补一条可见提示
-            if (ViewMode == MainViewMode.Conversation)
+            if (IsConversationView)
                 Conversation.AddNotice("资产已重新加载。");
         }
     }
@@ -340,6 +715,48 @@ public sealed class MainWindowViewModel : ViewModelBase
         window.ShowDialog(parentWindow);
     }
 
+    /// <summary>顶层菜单：重新加载配置（仅主界面可用）。</summary>
+    public void ReloadConfig()
+    {
+        if (_app is null) return;
+        try { _app.ReloadConfig(); NotifyReload("配置已重新加载。"); }
+        catch (Exception ex) { NotifyReload($"配置重载失败：{ex.Message}"); }
+    }
+
+    /// <summary>顶层菜单：重新加载 AI 服务（任意界面可用）。</summary>
+    public void ReloadAiServices()
+    {
+        if (_app is null) return;
+        try { _app.ReloadAiServices(); NotifyReload("AI 服务已重新加载。"); }
+        catch (Exception ex) { NotifyReload($"AI 服务重载失败：{ex.Message}"); }
+    }
+
+    /// <summary>顶层菜单：打开配置文件编辑面板（仅主界面可用）。</summary>
+    public void OpenConfigEditWindow(Window parentWindow)
+    {
+        if (_app is null) return;
+        var window = new ConfigEditWindow(_app, NotifyReload);
+        window.ShowDialog(parentWindow);
+    }
+
+    /// <summary>顶层菜单：打开 AI 服务配置面板（任意界面可用）。</summary>
+    public void OpenAiServiceConfigWindow(Window parentWindow)
+    {
+        if (_app is null) return;
+        var vm = new AiServiceConfigViewModel(_app);
+        var window = new AiServiceConfigWindow { DataContext = vm };
+        window.ShowDialog(parentWindow);
+    }
+
+    /// <summary>重载结果提示：主界面写状态消息，对话视图追加 notice。</summary>
+    private void NotifyReload(string message)
+    {
+        if (IsConversationView)
+            Conversation.AddNotice(message);
+        else
+            HomeStatusMessage = message;
+    }
+
     /// <summary>版本切换成功回调：提示 + 回主界面重建 agent（P5-UI-5 Q2 裁决）。</summary>
     private void OnVersionSwitched(string versionId)
     {
@@ -350,8 +767,8 @@ public sealed class MainWindowViewModel : ViewModelBase
     /// <summary>
     /// 解析反思目标（顶部"优化"→"反思..."第一步，仅对话视图可用）：
     /// - 选中归档节点（有 ArchiveId）→ 返回该归档（IsMainAgent=false）
-    /// - 选中当前主 agent（活跃/空闲）→ 返回主 agent 标记（IsMainAgent=true；保存归档延迟到确认后 StartReflection）
-    /// - 选中其他活跃节点（子 agent）→ 提示（子 agent 归档仅经委托树，无独立反思入口）
+    /// - 选中当前主 agent（活跃/空闲）→ 返回主 agent 标记（IsMainAgent=true；保存归档延迟到确认后 StartReflection，优先于"已有归档"）
+    /// - 选中其他 agent（含活跃空闲态已汇报归档子 agent）→ 查归档存档 ID（TryGetChildArchiveId），有则反思该归档，无则提示"未归档"
     /// - 未选中 → 提示
     /// 返回 null 表示无有效目标（原因已提示）。
     /// </summary>
@@ -363,8 +780,8 @@ public sealed class MainWindowViewModel : ViewModelBase
         if (!string.IsNullOrEmpty(_currentArchiveId))
             return new ReflectionTarget(IsMainAgent: false, ArchiveId: _currentArchiveId);
 
-        // 2) 选中当前主 agent（活跃/空闲）→ 确认后保存归档再反思
-        if (_currentAgentId != Guid.Empty && _currentAgentId == _app.MainAgent?.Id)
+        // 2) 选中当前主 agent（活跃/空闲）→ 确认后保存归档再反思（优先于"已有归档"分支，保证反思内容含最新状态）
+        if (_currentAgentId != Guid.Empty && _currentAgentId == _selectedAtId)
         {
             if (_bridge is null)
             {
@@ -374,11 +791,19 @@ public sealed class MainWindowViewModel : ViewModelBase
             return new ReflectionTarget(IsMainAgent: true, ArchiveId: null);
         }
 
-        // 3) 其他
+        // 3) 选中其他 agent（含活跃空闲态已汇报归档子 agent）→ 查归档存档 ID
         if (_currentAgentId != Guid.Empty)
-            Conversation.AddNotice("该节点非主 agent 且未归档：请选中主 agent 或归档节点再发起反思。");
-        else
-            Conversation.AddNotice("请先选中一个 Agent 或归档节点，再发起反思。");
+        {
+            var archiveId = _app.TryGetChildArchiveId(_currentAgentId);
+            if (!string.IsNullOrEmpty(archiveId))
+                return new ReflectionTarget(IsMainAgent: false, ArchiveId: archiveId);
+
+            Conversation.AddNotice("该节点未归档：请选中主 agent 或已归档节点再发起反思。");
+            return null;
+        }
+
+        // 4) 未选中
+        Conversation.AddNotice("请先选中一个 Agent 或归档节点，再发起反思。");
         return null;
     }
 
@@ -426,6 +851,7 @@ public sealed class MainWindowViewModel : ViewModelBase
             {
                 AgentId = entry.AgentId,
                 DisplayName = entry.DisplayName,
+                Title = entry.Title,
                 AgentType = entry.AgentType,
                 LastArchivedAt = entry.LastArchivedAt,
                 LatestArchiveId = entry.LatestArchiveId,
@@ -434,52 +860,30 @@ public sealed class MainWindowViewModel : ViewModelBase
         }
     }
 
-    /// <summary>切换到新建 Agent 菜单（进入前刷新入口 Role 列表）。</summary>
+    /// <summary>进入入口 Role 列表态（新建任务面板原地切换，进入前刷新入口 Role 列表）。</summary>
     public void ShowNewAgentMenu()
     {
         RefreshEntryRoles();
-        ViewMode = MainViewMode.NewAgentMenu;
+        _isEntryRoleList = true;
+        RaiseViewModeChanged();
     }
 
-    /// <summary>从新建菜单返回主界面。</summary>
+    /// <summary>从入口 Role 列表返回新建任务按钮态。</summary>
     public void BackToHomeFromNewMenu()
     {
-        ViewMode = MainViewMode.Home;
+        _isEntryRoleList = false;
+        RaiseViewModeChanged();
     }
 
-    /// <summary>从对话视图返回主界面（归档当前主 agent + 销毁 + 刷新列表）。</summary>
+    /// <summary>返回 AT 栏（纯视图切换，不销毁当前 AT——R3/R6 替代旧的"返回=归档+销毁"语义）。</summary>
     public void ReturnToHome()
     {
-        if (_bridge is null || _app is null) return;
-
-        // 归档当前主 agent
-        var archiveId = _bridge.SaveMainAgent();
-        if (archiveId is not null)
-            HomeStatusMessage = $"已保存，存档 ID: {archiveId}";
-
-        // 清理子 VM 订阅
-        AgentTree.Shutdown();
-        Conversation.Shutdown();
-        Inspector.Shutdown();
-        _bridge.SignalEmitted -= OnSignal;
-
-        // 跟随模式：离开对话视图时销毁控制器（退订内核事件）
-        _followMode?.Dispose();
-        _followMode = null;
-
-        // 销毁主 agent
-        _app.Shutdown();
-        _bridge = null;
-
-        // 刷新归档列表
-        RefreshArchiveList();
-
-        // 切换到主界面
-        ViewMode = MainViewMode.Home;
+        DeselectAt();
     }
 
     /// <summary>查看归档（打开归档查看器，不激活运行）。</summary>
-    public void ViewArchive(MainAgentArchiveItem item, Window parentWindow)
+    /// <summary>查看归档 AT（打开归档查看器只读浏览）。</summary>
+    public void ViewArchivedAt(AtItemViewModel item, Window parentWindow)
     {
         if (_app is null) return;
 
@@ -526,16 +930,8 @@ public sealed class MainWindowViewModel : ViewModelBase
         var vm = new ArchiveViewerViewModel(_app, archiveId, onActivate: id =>
         {
             if (_app is null) return;
-            // 激活：LoadMainAgent + Bridge.Start（ActivateMainAgentArchive 内部完成）
-            _app.ActivateMainAgentArchive(id, CreateAvaloniaBridge, _cts.Token);
-            // 初始化 VM 订阅 + 刷新树 + 切换视图（不再 Start，已由 ActivateMainAgentArchive 完成）
-            _bridge = (AvaloniaBridgeModule)_app.Bridge!;
-            AttachToBridge();
-            _bridge.RefreshTree();
-            // F-修复：激活归档后自动选中主 agent 节点——SelectAgent 触发 HistoryLoadedSignal/AgentInfoSignal
-            if (_app.MainAgent is { IsDestroyed: false } main)
-                _bridge.SelectAgent(main.Id, false, null);
-            ViewMode = MainViewMode.Conversation;
+            // 激活 = 新增并存 AT + 自动选中（进入对话视图）
+            ActivateArchiveById(id);
             // 关闭归档查看器窗口
             _archiveViewerWindow?.Close();
         });
@@ -550,41 +946,58 @@ public sealed class MainWindowViewModel : ViewModelBase
         window.Show(parentWindow);
     }
 
-    /// <summary>激活归档（激活读档进入对话视图）。</summary>
-    public void ActivateArchive(MainAgentArchiveItem item)
+    /// <summary>激活归档（激活读档进入对话视图——多 AT 下新增并存 + 自动选中）。</summary>
+    /// <summary>激活归档 AT（激活读档 + 自动选中，进入对话视图）。</summary>
+    public void ActivateArchivedAt(AtItemViewModel item)
     {
         if (_app is null) return;
         var archiveId = item.LatestArchiveId;
         if (string.IsNullOrEmpty(archiveId)) return;
 
+        ActivateArchiveById(archiveId);
+    }
+
+    /// <summary>按归档 ID 激活：新增并存 AT + 创建 per-AT 上下文 + 自动选中（进入对话视图）。</summary>
+    private void ActivateArchiveById(string archiveId)
+    {
+        if (_app is null) return;
+
+        Agent newAgent;
         try
         {
-            // ActivateMainAgentArchive 内部完成 Shutdown + LoadMainAgent + Bridge.Start
-            _app.ActivateMainAgentArchive(archiveId, _ => new AvaloniaBridgeModule(), _cts.Token);
+            // ActivateMainAgentArchive 内部完成 LoadMainAgent + Bridge.Start（多 AT 并存，不 Shutdown 其他）；
+            // 已激活的归档直接返回已有实例（防重复激活）
+            newAgent = _app.ActivateMainAgentArchive(archiveId, _ => new AvaloniaBridgeModule(), _cts.Token);
         }
         catch (Exception)
         {
             return;
         }
 
-        // 初始化 VM 订阅 + 刷新树 + 切换视图（不再 Start，已由 ActivateMainAgentArchive 完成）
-        _bridge = (AvaloniaBridgeModule)_app.Bridge!;
-        AttachToBridge();
-        _bridge.RefreshTree();
-        // F-修复：激活归档后自动选中主 agent 节点——SelectAgent 触发 HistoryLoadedSignal/AgentInfoSignal
-        if (_app.MainAgent is { IsDestroyed: false } main)
-            _bridge.SelectAgent(main.Id, false, null);
-        ViewMode = MainViewMode.Conversation;
+        // 防重复：该 AT 已有 context（重复激活返回的已有实例）则直接选中，不重复建 context/重复订阅
+        if (_atContexts.TryGetValue(newAgent.Id, out _))
+        {
+            RefreshAtPanel();
+            SelectAt(newAgent.Id);
+            return;
+        }
+
+        CreateAtContext(newAgent.Id);
+        RefreshArchiveList();
+        RefreshAtPanel();
+        SelectAt(newAgent.Id);
     }
 
     /// <summary>删除归档。</summary>
-    public void DeleteArchive(MainAgentArchiveItem item)
+    /// <summary>删除归档 AT（删除归档目录 + index 条目 + 刷新 AT 栏）。</summary>
+    public void DeleteArchivedAt(AtItemViewModel item)
     {
         if (_app is null) return;
-        var success = _app.DeleteMainAgentArchive(item.AgentId);
+        var success = _app.DeleteMainAgentArchive(item.AtId);
         if (success)
         {
-            ArchiveItems.Remove(item);
+            RefreshArchiveList();
+            RefreshAtPanel();
         }
     }
 
@@ -621,52 +1034,43 @@ public sealed class MainWindowViewModel : ViewModelBase
             : "";
     }
 
-    /// <summary>新建菜单选择入口 Role：创建主 Agent 并切换到对话视图（PhaseConfig 注册已下沉 CreateMainAgent）。</summary>
+    /// <summary>新建任务选择入口 Role：创建主 Agent + AT + 桥接，创建 per-AT 上下文并自动选中（进入对话视图）。</summary>
     public void SelectEntryRole(string roleId)
     {
         if (_app is null) return;
-        // m-13：Get 返回 null（资产重载后 Role 可能已移除）不再抛异常直达 UI——回主界面并提示
+        // m-13：Get 返回 null（资产重载后 Role 可能已移除）不再抛异常直达 UI
         var roleDef = RoleDefinitionRegistry.Get(roleId);
         if (roleDef is null)
         {
             HomeStatusMessage = $"入口 Role '{roleId}' 已不存在，请刷新后重试。";
-            ReturnToHome();
             return;
         }
-        _app.CreateMainAgent(
+
+        // 创建主 agent + AT + 桥接（S1 已可重入并存）
+        var agent = _app.CreateMainAgent(
             roleDefinitionId: roleDef.RoleId,
             bridgeFactory: _ => new AvaloniaBridgeModule());
-        StartConversationView();
+
+        // 创建 per-AT 上下文 + 启动该 AT 流程
+        var ctx = CreateAtContext(agent.Id);
+        ctx.Bridge.Start(_cts.Token);
+        ctx.Bridge.RefreshTree();
+
+        // 刷新 AT 栏（新 AT 入上区）
+        RefreshAtPanel();
+
+        // 选中新 AT（进入对话视图）
+        SelectAt(agent.Id);
     }
 
-    /// <summary>切换到对话视图：获取桥接 + 子 VM 订阅 + 启动桥接 + 隐藏菜单。</summary>
-    private void StartConversationView()
+    /// <summary>将子 VM（AgentTree/Inspector）订阅到当前桥接（不含 Conversation——它在 CreateAtContext 已订阅自身 bridge）。</summary>
+    private void AttachToBridge(AvaloniaBridgeModule bridge)
     {
-        _bridge = (AvaloniaBridgeModule)_app!.Bridge!;
+        AgentTree.Initialize(bridge);
+        Inspector.Initialize(bridge);
 
-        // 三子 VM 订阅信号
-        AttachToBridge();
-
-        // 启动流程
-        _bridge.Start(_cts.Token);
-
-        // 初始树快照
-        _bridge.RefreshTree();
-
-        // 切换视图
-        ViewMode = MainViewMode.Conversation;
-    }
-
-    /// <summary>将三子 VM 订阅到桥接信号（不含 Start，供激活路径复用，避免双重 Start）。</summary>
-    private void AttachToBridge()
-    {
-        AgentTree.Initialize(_bridge!);
-        Conversation.Initialize(_bridge!);
-        Inspector.Initialize(_bridge!);
-        _bridge!.SignalEmitted += OnSignal;
-
-        // 跟随模式：进入对话视图创建控制器（与对话视图生命周期绑定），启用时立即聚焦当前活跃委托链
-        if (_app?.MainAgent is { } mainAgent)
+        // 跟随模式：进入对话视图创建控制器（与选中 AT 主 agent 绑定），启用时立即聚焦当前活跃委托链
+        if (_app?.GetMainAgent(_selectedAtId) is { } mainAgent)
         {
             _followMode?.Dispose();
             _followMode = new FollowModeController(AgentTree, mainAgent);
@@ -674,15 +1078,33 @@ public sealed class MainWindowViewModel : ViewModelBase
         }
     }
 
+    /// <summary>退订当前桥接（AgentTree/Inspector/跟随模式）。切换 AT 或返回 AT 栏时调用；主 VM OnSignal 订阅在 AT 创建/销毁时管理。</summary>
+    private void DetachFromBridge(AvaloniaBridgeModule bridge)
+    {
+        _followMode?.Dispose();
+        _followMode = null;
+        AgentTree.Shutdown();
+        Inspector.Shutdown();
+    }
+
     public void Shutdown()
     {
         _followMode?.Dispose();
         _followMode = null;
         AgentTree.Shutdown();
-        Conversation.Shutdown();
         Inspector.Shutdown();
-        if (_bridge is not null)
-            _bridge.SignalEmitted -= OnSignal;
+
+        // 清理所有 AT 上下文（Conversation + 主 VM 信号订阅）
+        foreach (var ctx in _atContexts.Values)
+        {
+            ctx.Conversation.Shutdown();
+            ctx.Bridge.SignalEmitted -= OnSignal;
+        }
+        _atContexts.Clear();
+        _currentContext = null;
+        RebindCanSubmitSource();
+        _bridge = null;
+
         // m-12：对称取消 AssetsReloaded 订阅（Initialize 中 +=），避免应用存活期内重复订阅/泄漏
         if (_app is not null)
             _app.Assets.AssetsReloaded -= OnAssetsReloaded;
@@ -691,19 +1113,12 @@ public sealed class MainWindowViewModel : ViewModelBase
     }
 }
 
-/// <summary>主窗口视图模式（三态）。</summary>
-public enum MainViewMode
-{
-    Home,
-    NewAgentMenu,
-    Conversation,
-}
-
 /// <summary>主 agent 归档列表项 DTO（UI 层）。</summary>
 public sealed class MainAgentArchiveItem
 {
     public Guid AgentId { get; init; }
     public string DisplayName { get; init; } = "";
+    public string Title { get; init; } = "";
     public string AgentType { get; init; } = "";
     public DateTimeOffset LastArchivedAt { get; init; }
     public string LatestArchiveId { get; init; } = "";
@@ -740,6 +1155,9 @@ public sealed class AgentTreeViewModel : ViewModelBase
             var old = _selectedNode;
             if (SetProperty(ref _selectedNode, value))
             {
+                // 用户/内核主动选中 agent 节点：清除"用户主动清选中"标志（后续树重建恢复自动选中首根行为）
+                if (value is not null)
+                    _selectionClearedByUser = false;
                 if (old is not null)
                     old.IsSelected = false;
                 if (_selectedNode is not null)
@@ -747,6 +1165,22 @@ public sealed class AgentTreeViewModel : ViewModelBase
                 SelectedNodeChanged?.Invoke(value);
             }
         }
+    }
+
+    /// <summary>用户是否曾主动清除树选中（点击对话条目触发单选互斥）。true 时树重建不自动选中首根，防止高亮复活。</summary>
+    private bool _selectionClearedByUser;
+
+    /// <summary>
+    /// 单选互斥：清除 agent 树选中视觉高亮（清 IsSelected + SelectedNode=null）。
+    /// 不触发 SelectedNodeChanged、不动 CurrentAgentId/对话上下文——清选中与清上下文解耦。
+    /// </summary>
+    public void ClearSelectionVisual()
+    {
+        if (_selectedNode is not null)
+            _selectedNode.IsSelected = false;
+        _selectionClearedByUser = true;
+        _selectedNode = null;
+        RaisePropertyChanged(nameof(SelectedNode));
     }
 
     /// <summary>选中节点变化通知（传整个节点，含活跃/归档信息）。</summary>
@@ -797,8 +1231,9 @@ public sealed class AgentTreeViewModel : ViewModelBase
             Nodes.Add(node);
         }
 
-        // 首次无选中：自动选中第一个根节点（主 agent）
-        if (newSelected is null && Nodes.Count > 0)
+        // 首次无选中：自动选中第一个根节点（主 agent）。
+        // 单选互斥：用户主动清过选中（_selectionClearedByUser）时不自动选中，防止高亮复活。
+        if (newSelected is null && Nodes.Count > 0 && !_selectionClearedByUser)
             newSelected = Nodes[0];
 
         // 标记选中节点的 IsSelected
@@ -828,6 +1263,8 @@ public sealed class AgentTreeViewModel : ViewModelBase
         {
             node = new AgentNodeViewModel(dto.AgentId, dto.DisplayName, dto.State, dto.IsTempAgent);
             node.HasActiveInternalDelegation = dto.HasActiveInternalDelegation;
+            node.CanStop = dto.CanStop; // R8：单 agent Stop 可用性（桥接层判定传导）
+            node.IsPaused = dto.IsPaused; // R1：暂停态（编辑安全窗口，桥接层判定传导）
         }
 
         // 按 NodeKey 恢复旧状态；新节点默认展开
@@ -873,6 +1310,8 @@ public sealed class AgentTreeViewModel : ViewModelBase
         var match = FindNodeByKey(Nodes, targetKey);
         if (match is not null && match != _selectedNode)
         {
+            // 内核选中 agent：清除"用户主动清选中"标志（后续树重建恢复自动选中行为）
+            _selectionClearedByUser = false;
             if (_selectedNode is not null)
                 _selectedNode.IsSelected = false;
             _selectedNode = match;
@@ -948,11 +1387,17 @@ public sealed class AgentNodeViewModel : ViewModelBase
             if (SetProperty(ref _state, value))
             {
                 RaisePropertyChanged(nameof(IsActive));
+                RaisePropertyChanged(nameof(IsWaitingHandles));
+                RaisePropertyChanged(nameof(IsRunning));
                 RaisePropertyChanged(nameof(IsIdle));
                 RaisePropertyChanged(nameof(IsArchivedInterrupted));
                 RaisePropertyChanged(nameof(IsArchivedReported));
                 RaisePropertyChanged(nameof(IsInDelegation)); // S6
                 RaisePropertyChanged(nameof(CanInterrupt));   // S6
+                RaisePropertyChanged(nameof(CanStop));        // R8
+                RaisePropertyChanged(nameof(ShowStatusDot));  // R1 合并状态点+暂停按钮
+                RaisePropertyChanged(nameof(ShowPauseGlyph));
+                RaisePropertyChanged(nameof(CanPauseInteract));
             }
         }
     }
@@ -964,11 +1409,17 @@ public sealed class AgentNodeViewModel : ViewModelBase
     /// <summary>是否为活跃态（供 axaml 圆点指示器样式绑定）。</summary>
     public bool IsActive => State == AgentNodeState.Active;
 
+    /// <summary>是否等待句柄（供 axaml 圆点常亮样式绑定）。</summary>
+    public bool IsWaitingHandles => State == AgentNodeState.WaitingHandles;
+
+    /// <summary>是否运行中（活跃或等待句柄）——逻辑判定用，区别于纯视觉的 IsActive。</summary>
+    public bool IsRunning => State is AgentNodeState.Active or AgentNodeState.WaitingHandles;
+
     /// <summary>是否为空闲态（供 axaml 样式绑定）。</summary>
     public bool IsIdle => State == AgentNodeState.Idle;
 
-    /// <summary>S6：是否在委托中（有活跃子节点 或 有活跃内部委托）。父 agent 委托中时中断按钮禁用。</summary>
-    public bool IsInDelegation => Children.Any(c => c.IsActive) || HasActiveInternalDelegation;
+    /// <summary>S6：是否在委托中（有运行中子节点 或 有活跃内部委托）。父 agent 委托中时中断按钮禁用。</summary>
+    public bool IsInDelegation => Children.Any(c => c.IsRunning) || HasActiveInternalDelegation;
 
     /// <summary>
     /// 是否有活跃的内部委托（InternalDelegation--同一 agent 内切换 role 执行，不创建子 agent）。
@@ -992,13 +1443,71 @@ public sealed class AgentNodeViewModel : ViewModelBase
     /// S6+R3：是否可中断（Active 态且非委托中且非临时 agent）。
     /// 临时 agent（grill 解答者/验收者）恒不可中断，中断按钮永不显示。
     /// </summary>
-    public bool CanInterrupt => IsActive && !IsInDelegation && !IsTempAgent;
+    public bool CanInterrupt => IsRunning && !IsInDelegation && !IsTempAgent;
+
+    /// <summary>
+    /// R8：单 agent Stop 可用性（DTO CanStop 传导）——仅可归档运行态（管理器无 agent 句柄 + Running）显示 Stop 按钮。
+    /// 桥接层判定后经 DTO 传导（反腐蚀层，ADR 0034），VM 只消费。
+    /// </summary>
+    public bool CanStop
+    {
+        get => _canStop;
+        internal set => SetProperty(ref _canStop, value);
+    }
+    private bool _canStop;
+
+    /// <summary>
+    /// R1：是否处于暂停态（DTO IsPaused 传导）。暂停 = 编辑安全窗口，状态点合并按钮显示恢复图标 ▶。
+    /// 暂停时 State 仍为 Active（内核 PausedStep 非空闲），仅以本标志区分。
+    /// </summary>
+    public bool IsPaused
+    {
+        get => _isPaused;
+        internal set
+        {
+            if (SetProperty(ref _isPaused, value))
+            {
+                RaisePropertyChanged(nameof(ShowStatusDot));
+                RaisePropertyChanged(nameof(ShowPauseGlyph));
+                RaisePropertyChanged(nameof(ShowResumeGlyph));
+            }
+        }
+    }
+    private bool _isPaused;
+
+    /// <summary>R1：鼠标是否悬停在合并按钮上（code-behind PointerEntered/Exited 设置）。悬停时运行中 agent 显示暂停图标 ‖。</summary>
+    public bool IsHovering
+    {
+        get => _isHovering;
+        internal set
+        {
+            if (SetProperty(ref _isHovering, value))
+            {
+                RaisePropertyChanged(nameof(ShowStatusDot));
+                RaisePropertyChanged(nameof(ShowPauseGlyph));
+            }
+        }
+    }
+    private bool _isHovering;
+
+    /// <summary>R1：显示状态圆点（运行中未悬停 / 空闲 / 归档）。悬停切换为 ‖，暂停切换为 ▶。</summary>
+    public bool ShowStatusDot => !IsPaused && !(IsRunning && IsHovering);
+
+    /// <summary>R1：显示暂停图标（仅运行中悬停，提示可暂停）。</summary>
+    public bool ShowPauseGlyph => IsRunning && !IsPaused && IsHovering;
+
+    /// <summary>R1：显示恢复图标（仅暂停态，点击恢复）。</summary>
+    public bool ShowResumeGlyph => IsPaused && !IsArchived;
+
+    /// <summary>R1：合并按钮可交互（运行中/暂停态；空闲/归档为纯状态点，不响应）。</summary>
+    public bool CanPauseInteract => IsRunning;
 
     /// <summary>FQ4：树重建后刷新计算属性通知（Children 填充后由父节点调用）。</summary>
     public void RefreshComputedProperties()
     {
         RaisePropertyChanged(nameof(IsInDelegation));
         RaisePropertyChanged(nameof(CanInterrupt));
+        RaisePropertyChanged(nameof(CanStop)); // R8
         RaisePropertyChanged(nameof(HasActiveInternalDelegation));
     }
 
@@ -1011,8 +1520,8 @@ public sealed class AgentNodeViewModel : ViewModelBase
     /// <summary>是否为归档主 agent（无父委托，可激活）。归档节点 AgentId==Guid.Empty 表示递归归档子节点，不可激活。</summary>
     public bool IsActivatableArchive => IsArchived && AgentId != Guid.Empty;
 
-    /// <summary>节点唯一键（用于选中恢复：活跃用 agentId，归档用 archiveId）。</summary>
-    public string NodeKey => IsArchived ? ArchiveId! : AgentId.ToString("N");
+    /// <summary>节点唯一键（用于选中恢复：活跃用 agentId，归档用 archiveId；归档 archiveId 缺失时回退 agentId 防 null key）。</summary>
+    public string NodeKey => IsArchived ? (ArchiveId ?? $"archived-{AgentId:N}") : AgentId.ToString("N");
 
     /// <summary>父节点引用（树重建时设置，供跟随模式展开祖先链）。</summary>
     public AgentNodeViewModel? Parent { get; internal set; }
@@ -1075,7 +1584,30 @@ public sealed class ConversationListViewModel : ViewModelBase
     private Guid _currentAgentId; // 由 AgentSelectedSignal 驱动
     private ChatItemViewModel? _streamingItem; // S2：流式占位条目（思考+正文合一）
 
+    // 流式 UI 卡死修复：正文/思考各用 StringBuilder 累积，批次信号到达时一次性刷新
+    // Text/ThinkingText（消除逐 chunk 追加的 O(n²) 拼接 + 降低 PropertyChanged 通知频率）。
+    private readonly StringBuilder _textBuilder = new();
+    private readonly StringBuilder _thinkingBuilder = new();
+
     public ObservableCollection<ChatItemViewModel> Items { get; } = new();
+
+    /// <summary>Items 集合变化通知（供主 VM 订阅以重算发送按钮启用态）。</summary>
+    public event Action? ItemsChanged;
+
+    public ConversationListViewModel()
+    {
+        Items.CollectionChanged += (_, _) => ItemsChanged?.Invoke();
+    }
+
+    /// <summary>空输入续跑判定：末尾最后一个非 Notice/Error 条目是否为 User 或 ToolCall（忽略 UI 提示与错误）。</summary>
+    public bool CanResume
+    {
+        get
+        {
+            var last = Items.LastOrDefault(i => i.Kind is not ChatKind.Notice and not ChatKind.Error);
+            return last is not null && (last.Kind is ChatKind.User or ChatKind.ToolCall);
+        }
+    }
 
     public void Initialize(AvaloniaBridgeModule bridge)
     {
@@ -1089,6 +1621,8 @@ public sealed class ConversationListViewModel : ViewModelBase
         if (_bridge is not null)
             _bridge.SignalEmitted -= OnSignal;
         _streamingItem = null;
+        _textBuilder.Clear();
+        _thinkingBuilder.Clear();
         Items.Clear();
     }
 
@@ -1099,6 +1633,8 @@ public sealed class ConversationListViewModel : ViewModelBase
             case AgentSelectedSignal sel:
                 _currentAgentId = sel.AgentId;
                 _streamingItem = null;
+                _textBuilder.Clear();
+                _thinkingBuilder.Clear();
                 if (sel.AgentId == Guid.Empty || sel.IsArchived)
                     Items.Clear();
                 break;
@@ -1162,41 +1698,51 @@ public sealed class ConversationListViewModel : ViewModelBase
                 }
                 break;
 
+            case ToolAwaitSignal toolAwait:
+                // 工具等待指示器：流式轮次以工具调用结束（工具执行阶段无 UI 事件）——在正文下方显示等待动画。
+                // EnsureStreamingItem：选中已流式结束的 agent 时 _streamingItem 可能为 null（选中前 Done 已到）——自动创建空条目显示三点。
+                if (toolAwait.AgentId == _currentAgentId)
+                {
+                    EnsureStreamingItem().IsAwaitingTool = true;
+                }
+                break;
+
             case StreamStartSignal:
                 if (signal.AgentId == _currentAgentId)
                 {
-                    _streamingItem = new ChatItemViewModel
-                    {
-                        Kind = ChatKind.Content,
-                        Text = string.Empty,
-                        Timestamp = DateTime.Now,
-                        IsThinkingExpanded = true, // S2：流式时思考展开
-                    };
+                    _textBuilder.Clear();
+                    _thinkingBuilder.Clear();
+                    // 防重复条目：ReplyUpdated(Normal) 可能优先于 StreamStart(Background) 被处理——
+                    // 此时旧流式条目已移除但 _streamingItem 变量仍引用旧对象；若再创建新条目会叠加。
+                    // 防御性移除残留旧条目（正常时序下 _streamingItem 为 null，此分支无副作用）。
+                    var previousAwait = _streamingItem?.IsAwaitingTool ?? false;
+                    if (_streamingItem is not null)
+                        Items.Remove(_streamingItem);
+                    _streamingItem = CreateStreamingItem(previousAwait);
                     Items.Add(_streamingItem);
                 }
                 break;
 
-            case StreamChunkSignal chunk:
-                if (chunk.AgentId == _currentAgentId && _streamingItem is not null
-                    && _bridge is not null)
+            case StreamChunkBatchSignal batch:
+                // 流式 UI 卡死修复：批量信号（桥接层聚合后投递）——批次内 Thinking/Reset/Content 按序累积到 builder
+                // EnsureStreamingItem：选中已流式中的 agent 时 _streamingItem 可能为 null（选中前 StreamStart 已被忽略）——
+                // 自动创建流式条目，后续 chunk 正常追加（否则静默丢弃，对话不刷新，需手动切出切回）。
+                if (batch.AgentId == _currentAgentId)
                 {
-                    switch (chunk.Chunk.Type)
-                    {
-                        case UiStreamChunkType.Thinking:
-                            // S2：思考 chunk 追加到 _streamingItem.ThinkingText（不再创建独立条目）
-                            _streamingItem.ThinkingText += chunk.Chunk.Content;
-                            break;
+                    EnsureStreamingItem();
+                    foreach (var chunk in batch.Chunks)
+                        AppendStreamChunk(chunk);
+                    SyncStreamingText();
+                }
+                break;
 
-                        case UiStreamChunkType.Reset:
-                            // 网络波动重试：清空已显示内容，重试内容从头渲染
-                            _streamingItem.Text = string.Empty;
-                            _streamingItem.ThinkingText = string.Empty;
-                            break;
-
-                        default:
-                            _streamingItem.Text += chunk.Chunk.Content;
-                            break;
-                    }
+            case StreamChunkSignal chunk:
+                // 单发防御路径（聚合正常时不使用）：复用 builder 逻辑保证行为一致
+                if (chunk.AgentId == _currentAgentId && _bridge is not null)
+                {
+                    EnsureStreamingItem();
+                    AppendStreamChunk(chunk.Chunk);
+                    SyncStreamingText();
                 }
                 break;
 
@@ -1214,6 +1760,9 @@ public sealed class ConversationListViewModel : ViewModelBase
                 // S11：仅当前选中 agent 的中断信号处理
                 if (interrupted.AgentId == _currentAgentId)
                 {
+                    // 移除残留流式占位（防御：中断信号优先级高于流式批次时占位仍在 Items 中）
+                    if (_streamingItem is not null)
+                        Items.Remove(_streamingItem);
                     _streamingItem = null;
                     AddNotice("请求已中断");
                 }
@@ -1222,6 +1771,9 @@ public sealed class ConversationListViewModel : ViewModelBase
             case ErrorSignal error:
                 if (error.AgentId == _currentAgentId)
                 {
+                    // 移除残留流式占位（防御：错误信号插队到流式批次前时占位仍在 Items 中）
+                    if (_streamingItem is not null)
+                        Items.Remove(_streamingItem);
                     _streamingItem = null;
                     Items.Add(new ChatItemViewModel
                     {
@@ -1232,6 +1784,73 @@ public sealed class ConversationListViewModel : ViewModelBase
                 }
                 break;
         }
+    }
+
+    /// <summary>
+    /// 流式 UI 卡死修复：将单个 chunk 累积到 builder（Thinking 追加思考、Reset 清空两段、default 追加正文）。
+    /// 不直接写 _streamingItem，由 <see cref="SyncStreamingText"/> 在批次结束时一次性刷新。
+    /// </summary>
+    private void AppendStreamChunk(UiStreamChunk chunk)
+    {
+        switch (chunk.Type)
+        {
+            case UiStreamChunkType.Thinking:
+                // S2：思考 chunk 追加到思考 builder（不再创建独立条目）
+                _thinkingBuilder.Append(chunk.Content);
+                break;
+
+            case UiStreamChunkType.Reset:
+                // 网络波动重试：清空已显示内容，重试内容从头渲染
+                _textBuilder.Clear();
+                _thinkingBuilder.Clear();
+                break;
+
+            default:
+                // 工具等待指示器：正文重新流动 = 工具执行已完成、agent 正在输出内容——清除等待动画。
+                // 仅处理文本增量（Thinking 不触发清除：思考→工具调用轮次无正文，标志保持）。
+                _textBuilder.Append(chunk.Content);
+                if (_streamingItem is not null)
+                    _streamingItem.IsAwaitingTool = false;
+                break;
+        }
+    }
+
+    /// <summary>流式 UI 卡死修复：将 builder 累积结果一次性写回流式条目（触发一次 PropertyChanged 通知）。</summary>
+    private void SyncStreamingText()
+    {
+        if (_streamingItem is null) return;
+        _streamingItem.ThinkingText = _thinkingBuilder.ToString();
+        _streamingItem.Text = _textBuilder.ToString();
+    }
+
+    /// <summary>创建流式占位条目（S2：思考+正文合一，IsStreaming 节流渲染）。previousAwait 继承上轮工具等待标志。</summary>
+    private ChatItemViewModel CreateStreamingItem(bool previousAwait)
+    {
+        return new ChatItemViewModel
+        {
+            Kind = ChatKind.Content,
+            Text = string.Empty,
+            Timestamp = DateTime.Now,
+            IsThinkingExpanded = true, // S2：流式时思考展开
+            IsStreaming = true, // markdown-render：流式占位条目走节流渲染
+            // 工具等待指示器：继承上一轮标志（防多工具轮次间闪烁）。
+            // 若上轮是工具轮次、本轮仍为工具轮次，标志保持到 Done 再次触发（无变化不闪烁）；
+            // 若本轮为纯文本轮次，正文 Text chunk 出现即清除（AppendStreamChunk default 分支）。
+            IsAwaitingTool = previousAwait,
+        };
+    }
+
+    /// <summary>确保存在流式占位条目；若为 null 自动创建。
+    /// 覆盖"选中已流式中的 agent"场景：StreamStart 信号早于选中到达被忽略 → _streamingItem 为 null →
+    /// 流式 chunk 若不自动创建条目会被静默丢弃（对话不刷新，需手动切出切回）。</summary>
+    private ChatItemViewModel EnsureStreamingItem()
+    {
+        if (_streamingItem is null)
+        {
+            _streamingItem = CreateStreamingItem(false);
+            Items.Add(_streamingItem);
+        }
+        return _streamingItem;
     }
 
     /// <summary>从 HistoryLoadedSignal 加载历史（Notice 条目不保留，避免位置漂移；Error 条目不保留原位置，追加到末尾保持可见）。</summary>
@@ -1315,7 +1934,11 @@ public sealed class ChatItemViewModel : ViewModelBase
     public string Text
     {
         get => _text;
-        set => SetProperty(ref _text, value);
+        set
+        {
+            if (SetProperty(ref _text, value))
+                ScheduleRender();
+        }
     }
 
     public string ToolName { get; set; } = string.Empty;
@@ -1334,12 +1957,26 @@ public sealed class ChatItemViewModel : ViewModelBase
         set
         {
             if (SetProperty(ref _thinkingText, value))
+            {
                 RaisePropertyChanged(nameof(HasThinking));
+                ScheduleRender();
+            }
         }
     }
 
     /// <summary>S2：是否有思考内容（为空时隐藏思考区域）。</summary>
     public bool HasThinking => !string.IsNullOrEmpty(ThinkingText);
+
+    /// <summary>
+    /// 工具等待指示器：流式轮次以工具调用结束（进入工具执行阶段）时置 true，
+    /// 在已接受完毕的正文下方显示等待动画（三点渐变）。正文重新流动（Text chunk）或条目被替换/移除时清除。
+    /// </summary>
+    private bool _isAwaitingTool;
+    public bool IsAwaitingTool
+    {
+        get => _isAwaitingTool;
+        set => SetProperty(ref _isAwaitingTool, value);
+    }
 
     /// <summary>S2：思考区域展开/折叠状态（流式时 true，历史加载时 false）。</summary>
     private bool _isThinkingExpanded;
@@ -1349,9 +1986,71 @@ public sealed class ChatItemViewModel : ViewModelBase
         set
         {
             if (SetProperty(ref _isThinkingExpanded, value))
+            {
                 RaisePropertyChanged(nameof(ThinkingArrow));
+                RebuildThinkingControl();
+            }
         }
     }
+
+    /// <summary>markdown-render：是否为流式占位条目（流式渲染走节流窗口；最终条目立即全量渲染）。</summary>
+    internal bool IsStreaming { get; set; }
+
+    /// <summary>markdown-render：正文 Markdown 渲染产物控件。</summary>
+    private Control? _renderedContent;
+    public Control? RenderedContent
+    {
+        get => _renderedContent;
+        private set => SetProperty(ref _renderedContent, value);
+    }
+
+    /// <summary>markdown-render：思考内容 Markdown 渲染产物控件（折叠时为 null）。</summary>
+    private Control? _renderedThinking;
+    public Control? RenderedThinking
+    {
+        get => _renderedThinking;
+        private set => SetProperty(ref _renderedThinking, value);
+    }
+
+    /// <summary>markdown-render：流式渲染节流计时器（约 200ms 窗口，窗口内最后一次文本生效）。</summary>
+    private DispatcherTimer? _renderTimer;
+
+    /// <summary>markdown-render：安排渲染——非流式条目立即渲染；流式条目走节流窗口。</summary>
+    private void ScheduleRender()
+    {
+        if (!IsStreaming)
+        {
+            RebuildRenderedControls();
+            return;
+        }
+        _renderTimer ??= CreateRenderTimer();
+        _renderTimer.Start();
+    }
+
+    private DispatcherTimer CreateRenderTimer()
+    {
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            RebuildRenderedControls();
+        };
+        return timer;
+    }
+
+    /// <summary>markdown-render：重建正文 + 思考渲染控件。仅 Content（助手回复）渲染 markdown；
+    /// User/Notice/Error 等条目保持纯文本（避免 List&lt;class&gt; 等尖括号被当作 HTML 吞掉）。</summary>
+    private void RebuildRenderedControls()
+    {
+        RenderedContent = IsContent ? MarkdownRenderer.Render(Text) : null;
+        RebuildThinkingControl();
+    }
+
+    /// <summary>markdown-render：重建思考渲染控件（仅展开且含思考内容时构建；compact=暗色小一号与正文区分）。</summary>
+    private void RebuildThinkingControl()
+        => RenderedThinking = HasThinking && IsThinkingExpanded
+            ? MarkdownRenderer.Render(ThinkingText, compact: true)
+            : null;
 
     /// <summary>S2：箭头字符（展开 ▼ / 折叠 ▶）。</summary>
     public string ThinkingArrow => IsThinkingExpanded ? "▼" : "▶";
@@ -1361,6 +2060,21 @@ public sealed class ChatItemViewModel : ViewModelBase
 
     /// <summary>工具显示名（供 axaml 绑定）。</summary>
     public string ToolDisplay => string.IsNullOrEmpty(ToolName) ? "" : $"工具: {ToolName}";
+
+    /// <summary>工具调用参数/结果展开状态（默认折叠，仅显示 tool 名）。</summary>
+    private bool _isToolExpanded;
+    public bool IsToolExpanded
+    {
+        get => _isToolExpanded;
+        set
+        {
+            if (SetProperty(ref _isToolExpanded, value))
+                RaisePropertyChanged(nameof(ToolArrow));
+        }
+    }
+
+    /// <summary>工具折叠箭头（展开 ▼ / 折叠 ▶）。</summary>
+    public string ToolArrow => IsToolExpanded ? "▼" : "▶";
 
     /// <summary>类型中文名（供 Inspector 展示）。</summary>
     public string KindDisplay => Kind switch
@@ -1492,6 +2206,9 @@ public sealed class InspectorViewModel : ViewModelBase
 
     /// <summary>当前选中 agent 的可编辑模块列表（供监视器模块列表 section 绑定）。</summary>
     public ObservableCollection<EditableModuleDto> EditableModules { get; } = new();
+
+    /// <summary>当前选中 agent 的可删除模块列表（供监视器可删除模块列表 section 绑定）。</summary>
+    public ObservableCollection<DeletableModuleDto> DeletableModules { get; } = new();
 
     /// <summary>当前监视器展示的消息条目是否可编辑（仅 Content 类型有 BuildId 时为 true）。供"编辑"按钮可见性绑定。</summary>
     public bool CanEditCurrentItem => _currentChatItem?.BuildId is not null;
@@ -1666,6 +2383,13 @@ public sealed class InspectorViewModel : ViewModelBase
         SwitchToMonitor();
     }
 
+    /// <summary>显示删除失败错误（在监视器模式提示，不进入编辑器）。</summary>
+    public void ShowDeleteError(string? error)
+    {
+        if (string.IsNullOrEmpty(error)) return;
+        Message = $"删除失败：{error}";
+    }
+
     // ═══════════════════════════════════════════════════════════
     //  信号处理
     // ═══════════════════════════════════════════════════════════
@@ -1680,6 +2404,7 @@ public sealed class InspectorViewModel : ViewModelBase
                     // 空选：显空态
                     Sections.Clear();
                     EditableModules.Clear();
+                    DeletableModules.Clear();
                     Message = "选中条目后显示详情";
                     RaisePropertyChanged(nameof(HasContent));
                 }
@@ -1697,11 +2422,11 @@ public sealed class InspectorViewModel : ViewModelBase
                 break;
 
             case AgentTreeChangedSignal:
-                // agent 变为活跃态时取消编辑（运行中不可编辑）
+                // agent 变为活跃态时取消编辑（运行中不可编辑）；暂停态 = 编辑安全窗口，不打断编辑（R1）
                 if (_selectedAgentId != Guid.Empty)
                 {
                     var state = _bridge?.GetDisplayState(_selectedAgentId);
-                    if (state == AgentNodeState.Active)
+                    if ((state is AgentNodeState.Active or AgentNodeState.WaitingHandles) && !(_bridge?.IsAgentPaused(_selectedAgentId) ?? false))
                         SwitchToMonitor();
                 }
                 break;
@@ -1780,6 +2505,11 @@ public sealed class InspectorViewModel : ViewModelBase
         foreach (var m in info.EditableModules)
             EditableModules.Add(m);
 
+        // === 可删除模块列表 ===
+        DeletableModules.Clear();
+        foreach (var m in info.DeletableModules)
+            DeletableModules.Add(m);
+
         RaisePropertyChanged(nameof(HasContent));
         RaisePropertyChanged(nameof(CanEditCurrentItem));
         RaisePropertyChanged(nameof(IsAgentView));
@@ -1799,6 +2529,7 @@ public sealed class InspectorViewModel : ViewModelBase
 
         // 清空残留模块列表（消息侧无模块）
         EditableModules.Clear();
+        DeletableModules.Clear();
 
         Sections.Clear();
         Message = string.Empty;

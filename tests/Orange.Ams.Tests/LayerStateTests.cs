@@ -13,7 +13,7 @@ public class LayerStateTests
     private static ToolCallHandle CreateHandle(string toolCallId = "tc-1")
     {
         var entry = new Orange.Ams.Context.ParseResultEntry("build-1");
-        return new ToolCallHandle(toolCallId, "func", "{}", entry, CancellationToken.None, TimeSpan.FromSeconds(60));
+        return new ToolCallHandle(toolCallId, "func", "{}", entry, TimeSpan.FromSeconds(60));
     }
 
     [Fact]

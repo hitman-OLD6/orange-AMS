@@ -36,7 +36,8 @@ public class GrillTempAgentContextTests
         var injectOp = Assert.IsType<InjectOperation>(op);
         Assert.Equal("conversation", injectOp.Section);
         var message = Assert.Single(injectOp.Entry.ToMessages());
-        Assert.Equal(AuthorRole.System, message.Author);
+        // grill-context-section-ordering：非唯一 system 改 user role
+        Assert.Equal(AuthorRole.User, message.Author);
         Assert.Contains("history-role-marker", message.Tags);
         Assert.Contains("仅供参考", message.Fragments[0].Content);
         Assert.Contains("不是你的行为示例", message.Fragments[0].Content);
@@ -57,7 +58,8 @@ public class GrillTempAgentContextTests
         var injectOp = Assert.IsType<InjectOperation>(op);
         Assert.Equal("conversation", injectOp.Section);
         var message = Assert.Single(injectOp.Entry.ToMessages());
-        Assert.Equal(AuthorRole.System, message.Author);
+        // grill-context-section-ordering：非唯一 system 改 user role
+        Assert.Equal(AuthorRole.User, message.Author);
         Assert.Contains("history-role-marker", message.Tags);
         Assert.Contains("仅供参考", message.Fragments[0].Content);
     }

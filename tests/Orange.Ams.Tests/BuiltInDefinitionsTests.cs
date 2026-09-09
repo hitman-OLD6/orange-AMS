@@ -40,16 +40,17 @@ public class BuiltInDefinitionsTests
     public void AdapterRole_CanDelegate()
     {
         var types = AdapterRole.Definition.AllowedDelegationTypes;
-        Assert.Equal(14, types.Count);
+        Assert.Equal(15, types.Count);
         Assert.Contains("GenericDelivery", types);
         Assert.Contains("GenericOperation", types);
         Assert.Contains("CodeAnalysis", types);
         Assert.Contains("CodeSearch", types);
         Assert.Contains("CodeImplementation", types);
-        Assert.Contains("DirectoryOperation", types);
-        Assert.Contains("WebResearch", types);
         Assert.Contains("ProjectPlanning", types);
         Assert.Contains("TestProjectPlanning", types);
+        Assert.Contains("DirectoryOperation", types);
+        Assert.Contains("WebResearch", types);
+        Assert.Contains("CodeFacetManager", types);
         Assert.Contains("AssistedDelivery", types);
         Assert.Contains("GodotOperator", types);
         Assert.Contains("UITester", types);
@@ -95,53 +96,55 @@ public class BuiltInDefinitionsTests
     [Fact]
     public void WebSummarizerRole_HasMinimalToolSet()
     {
-        // 网页总结角色：FetchWebPage(落地文件) + OpenFileWindow + SubmitReport + 基础工具，无搜索/下载/写文件
+        // 网页总结角色：FetchWebPage(落地文件) + 阅读能力（file-window/file-read 双阅读包）+ SubmitReport + 基础工具，无搜索/下载/写文件
         var tools = WebSummarizerRole.Definition.AllowedToolNames;
-        Assert.Contains("basis_FetchWebPage", tools);
-        Assert.Contains("basis_OpenFileWindow", tools);
-        Assert.Contains("ams_SubmitReport", tools);
-        Assert.Contains("basis_GetCurrentTime", tools);
-        Assert.DoesNotContain("basis_WebSearch", tools);
-        Assert.DoesNotContain("basis_DownloadFile", tools);
-        Assert.DoesNotContain("basis_WriteFile", tools);
-        Assert.DoesNotContain("basis_ExecuteShell", tools);
+        Assert.Contains("web_FetchWebPage", tools);
+        // ADR 0042：窗口工具移入 AllowedPackages 双阅读包声明（file-window 窗口化 + file-read 直接阅读）
+        Assert.Contains("file-window", WebSummarizerRole.Definition.AllowedPackages);
+        Assert.Contains("file-read", WebSummarizerRole.Definition.AllowedPackages);
+        Assert.Contains("delegation_SubmitReport", tools);
+        Assert.Contains("workspace_GetCurrentTime", tools);
+        Assert.DoesNotContain("web_WebSearch", tools);
+        Assert.DoesNotContain("web_DownloadFile", tools);
+        Assert.DoesNotContain("file-op_WriteFile", tools);
+        Assert.DoesNotContain("shell_ExecuteShell", tools);
     }
 
     [Fact]
     public void RoleToolWhitelists()
     {
         // AdapterRole 有委托工具
-        Assert.Contains("ams_SubmitDelegation", AdapterRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_ListDelegation", AdapterRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_GetDelegationSchema", AdapterRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitDelegation", AdapterRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_ListDelegation", AdapterRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_GetDelegationSchema", AdapterRole.Definition.AllowedToolNames);
 
         // 执行类角色可加载工具包（消费 toolCreator 回传的 packageId）
-        Assert.Contains("ams_LoadToolPackage", AdapterRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_LoadToolPackage", LppExecutionRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_LoadToolPackage", PlannerExecutionRole.Definition.AllowedToolNames);
+        Assert.Contains("package_LoadToolPackage", AdapterRole.Definition.AllowedToolNames);
+        Assert.Contains("package_LoadToolPackage", LppExecutionRole.Definition.AllowedToolNames);
+        Assert.Contains("package_LoadToolPackage", PlannerExecutionRole.Definition.AllowedToolNames);
 
         // CodeAnalyzerRole 有 SubmitReport + 委托工具
-        Assert.Contains("ams_SubmitReport", CodeAnalyzerRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_SubmitDelegation", CodeAnalyzerRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_ListDelegation", CodeAnalyzerRole.Definition.AllowedToolNames);
-        Assert.Contains("ams_GetDelegationSchema", CodeAnalyzerRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitReport", CodeAnalyzerRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitDelegation", CodeAnalyzerRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_ListDelegation", CodeAnalyzerRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_GetDelegationSchema", CodeAnalyzerRole.Definition.AllowedToolNames);
 
         // CodeSearcherRole 有 SubmitReport，无委托工具
-        Assert.Contains("ams_SubmitReport", CodeSearcherRole.Definition.AllowedToolNames);
-        Assert.DoesNotContain("ams_SubmitDelegation", CodeSearcherRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitReport", CodeSearcherRole.Definition.AllowedToolNames);
+        Assert.DoesNotContain("delegation_SubmitDelegation", CodeSearcherRole.Definition.AllowedToolNames);
 
-        Assert.Contains("ams_SubmitReport", CodeImplementationRole.Definition.AllowedToolNames);
-        Assert.Contains("basis_ExecuteShell", CodeImplementationRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitReport", CodeImplementationRole.Definition.AllowedToolNames);
+        Assert.Contains("shell_ExecuteShell", CodeImplementationRole.Definition.AllowedToolNames);
 
-        Assert.Contains("ams_SubmitReport", DirectoryOperationRole.Definition.AllowedToolNames);
-        Assert.Contains("basis_CreateDirectory", DirectoryOperationRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitReport", DirectoryOperationRole.Definition.AllowedToolNames);
+        Assert.Contains("file-op_CreateDirectory", DirectoryOperationRole.Definition.AllowedToolNames);
 
-        Assert.Contains("ams_SubmitReport", WebResearchRole.Definition.AllowedToolNames);
+        Assert.Contains("delegation_SubmitReport", WebResearchRole.Definition.AllowedToolNames);
 
         // 无 Role 包含 DeleteFile（当前阶段不允许删除文件）
-        Assert.DoesNotContain("basis_DeleteFile", AdapterRole.Definition.AllowedToolNames);
-        Assert.DoesNotContain("basis_DeleteFile", CodeImplementationRole.Definition.AllowedToolNames);
-        Assert.DoesNotContain("basis_DeleteFile", DirectoryOperationRole.Definition.AllowedToolNames);
+        Assert.DoesNotContain("file-op_DeleteFile", AdapterRole.Definition.AllowedToolNames);
+        Assert.DoesNotContain("file-op_DeleteFile", CodeImplementationRole.Definition.AllowedToolNames);
+        Assert.DoesNotContain("file-op_DeleteFile", DirectoryOperationRole.Definition.AllowedToolNames);
     }
 
     [Fact]
@@ -197,42 +200,42 @@ public class BuiltInDefinitionsTests
     }
 
     [Fact]
-    public void CodeSearcherRole_ServiceScoringLambda()
+    public void Role_Keyword_Declaration()
     {
-        // 代码搜索者：价格敏感，缓存权重高
-        var scoreLowPrice = CodeSearcherRole.Definition.ResolveScoringLambda()(1, 10, 0);
-        var scoreHighPrice = CodeSearcherRole.Definition.ResolveScoringLambda()(10, 10, 0);
-        Assert.True(scoreLowPrice > scoreHighPrice, "搜索者应偏好低价");
-    }
-
-    [Fact]
-    public void CodeAnalyzerRole_ServiceScoringLambda()
-    {
-        // 代码分析者：质量优先
-        var scoreHighQuality = CodeAnalyzerRole.Definition.ResolveScoringLambda()(5, 10, 0);
-        var scoreLowQuality = CodeAnalyzerRole.Definition.ResolveScoringLambda()(5, 1, 0);
-        Assert.True(scoreHighQuality > scoreLowQuality, "分析者应偏好高质量");
+        // 代码搜索者：最低成本；代码分析者：高质量；适配器：最强
+        Assert.Equal(RoutingKeyword.Cheapest, CodeSearcherRole.Definition.Keyword);
+        Assert.Equal(RoutingKeyword.HighQuality, CodeAnalyzerRole.Definition.Keyword);
+        Assert.Equal(RoutingKeyword.Max, AdapterRole.Definition.Keyword);
     }
 
     [Fact]
     public void Registry_RegisterAndGet()
     {
-        // 清理其他测试可能残留的注册表状态，确保测试隔离
+        // 清理其他测试可能残留的注册表状态，确保测试隔离。
+        // 注意：清空的是全局静态注册表，必须 finally 恢复内置定义，否则污染后续测试
+        //（依赖内置定义的测试若未自注册会偶发失败——P6 任务 6.6 flaky 根因）。
         DelegationTypeRegistry.Clear();
         RoleDefinitionRegistry.Clear();
+        try
+        {
+            // 测试注册表功能
+            DelegationTypeRegistry.Register(CodeAnalysisDelegation.Definition);
+            var definition = DelegationTypeRegistry.Get("CodeAnalysis");
+            Assert.NotNull(definition);
+            Assert.Equal("CodeAnalysis", definition!.TypeId);
 
-        // 测试注册表功能
-        DelegationTypeRegistry.Register(CodeAnalysisDelegation.Definition);
-        var definition = DelegationTypeRegistry.Get("CodeAnalysis");
-        Assert.NotNull(definition);
-        Assert.Equal("CodeAnalysis", definition!.TypeId);
+            var visible = DelegationTypeRegistry.GetVisible(new HashSet<string> { "CodeAnalysis", "WebResearch" });
+            Assert.Single(visible); // 只有 CodeAnalysis 注册了
 
-        var visible = DelegationTypeRegistry.GetVisible(new HashSet<string> { "CodeAnalysis", "WebResearch" });
-        Assert.Single(visible); // 只有 CodeAnalysis 注册了
-
-        RoleDefinitionRegistry.Register(CodeAnalyzerRole.Definition);
-        var role = RoleDefinitionRegistry.Get("CodeAnalyzerRole");
-        Assert.NotNull(role);
+            RoleDefinitionRegistry.Register(CodeAnalyzerRole.Definition);
+            var role = RoleDefinitionRegistry.Get("CodeAnalyzerRole");
+            Assert.NotNull(role);
+        }
+        finally
+        {
+            // 恢复内置定义，避免清空全局注册表污染后续测试
+            BuiltInDefinitions.RegisterAll();
+        }
     }
 
     // ═══════════════════════════════════════
@@ -282,31 +285,30 @@ public class BuiltInDefinitionsTests
     public void WebResearchRole_HasExpandedToolSet()
     {
         var tools = WebResearchRole.Definition.AllowedToolNames;
-        Assert.Equal(15, tools.Count);
+        Assert.Equal(12, tools.Count);
 
         // 联网搜索（SearchAndFetch 已移除）
-        Assert.Contains("basis_WebSearch", tools);
-        Assert.Contains("basis_FetchWebPage", tools);
+        Assert.Contains("web_WebSearch", tools);
+        Assert.Contains("web_FetchWebPage", tools);
         Assert.DoesNotContain("SearchAndFetch", tools);
         // 文件下载
-        Assert.Contains("basis_DownloadFile", tools);
-        // 文件读写
-        Assert.Contains("basis_OpenFileWindow", tools);
-        Assert.Contains("basis_AdjustFileWindow", tools);
-        Assert.Contains("basis_CloseFileWindow", tools);
-        Assert.Contains("basis_WriteFile", tools);
-        Assert.Contains("basis_ReplaceInFile", tools);
-        Assert.Contains("basis_ListDirectory", tools);
-        Assert.Contains("basis_CreateDirectory", tools);
-        Assert.Contains("basis_SearchFiles", tools);
-        Assert.Contains("basis_SearchContent", tools);
-        Assert.Contains("basis_GetWorkspaceInfo", tools);
+        Assert.Contains("web_DownloadFile", tools);
+        // 文件读写（ADR 0042：窗口工具移入 AllowedPackages 双阅读包声明）
+        Assert.Contains("file-window", WebResearchRole.Definition.AllowedPackages);
+        Assert.Contains("file-read", WebResearchRole.Definition.AllowedPackages);
+        Assert.Contains("file-op_WriteFile", tools);
+        Assert.Contains("file-op_ReplaceInFile", tools);
+        Assert.Contains("file-op_ListDirectory", tools);
+        Assert.Contains("file-op_CreateDirectory", tools);
+        Assert.Contains("file-find_SearchFiles", tools);
+        Assert.Contains("file-find_SearchContent", tools);
+        Assert.Contains("workspace_GetWorkspaceInfo", tools);
         // 汇报 + 基础
-        Assert.Contains("ams_SubmitReport", tools);
-        Assert.Contains("basis_GetCurrentTime", tools);
+        Assert.Contains("delegation_SubmitReport", tools);
+        Assert.Contains("workspace_GetCurrentTime", tools);
 
         // 不应有 ExecuteShell
-        Assert.DoesNotContain("basis_ExecuteShell", tools);
+        Assert.DoesNotContain("shell_ExecuteShell", tools);
     }
 
     [Fact]
@@ -336,9 +338,9 @@ public class BuiltInDefinitionsTests
         Assert.Equal(3, tools.Count);
 
         var toolNames = tools.Select(t => t.Name).ToList();
-        Assert.Contains("basis_WebSearch", toolNames);
-        Assert.Contains("basis_FetchWebPage", toolNames);
-        Assert.Contains("basis_DownloadFile", toolNames);
+        Assert.Contains("web_WebSearch", toolNames);
+        Assert.Contains("web_FetchWebPage", toolNames);
+        Assert.Contains("web_DownloadFile", toolNames);
         Assert.DoesNotContain("SearchAndFetch", toolNames);
     }
 }

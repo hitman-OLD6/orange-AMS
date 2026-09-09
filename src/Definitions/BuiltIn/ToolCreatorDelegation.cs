@@ -71,8 +71,8 @@ public static class ToolCreatorDelegation
             ## 工具创建工作流程
             1. 需求分析：理解 Task/DataScope/Requirements/AcceptanceCriteria，判断是否工具化（批量处理/高度流程化 → 工具化）
             2. 设计：规划 .csx 工具的输入参数、处理逻辑、返回结果
-            3. 正式开发：调用 ams_GetToolDevGuide 获取规范，用 ams_CreateTool 创建（编译校验通过）
-            4. 用 ams_LoadToolPackage(packageId) 加载
+            3. 正式开发：调用 dev-guide_GetToolDevGuide 获取规范，用 package_CreateTool 创建（编译校验通过）
+            4. 用 package_LoadToolPackage(packageId) 加载
             5. 调用生成的工具完成批量处理；发现问题用 WriteFile/ReplaceInFile 编辑 .csx 后重载
             6. 完成处理。
             7. 调用 SubmitReport("ToolCreatorResult", {...}) 回传 summary/packageId/toolId/verificationMethod

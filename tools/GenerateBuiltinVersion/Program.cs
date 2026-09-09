@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Orange.Ams;
 using Orange.Ams.Assets;
 using Orange.Ams.Definitions;
+using Orange.Ams.Tools;
 
 namespace Orange.Ams.GenerateBuiltinVersion;
 
@@ -14,9 +15,17 @@ namespace Orange.Ams.GenerateBuiltinVersion;
 /// </summary>
 internal static class Program
 {
-    private static void Main()
+    private static void Main(string[] args)
     {
-        var workspace = FindWorkspaceRoot(Directory.GetCurrentDirectory());
+        // workspace 定位优先级（路径边界裁定 2026-08-09，不再仅依赖进程 CWD）：
+        // 1. 命令行参数 --workspace <path>
+        // 2. 环境变量 AMS_WORKSPACE_ROOT
+        // 3. 从进程 CWD 向上查找 Orange.Ams.csproj（兜底）
+        var workspace = args is { Length: >= 2 } && args[0] == "--workspace"
+            ? Path.GetFullPath(args[1])
+            : Environment.GetEnvironmentVariable("AMS_WORKSPACE_ROOT") is { Length: > 0 } envRoot
+                ? Path.GetFullPath(envRoot)
+                : FindWorkspaceRoot(Directory.GetCurrentDirectory());
         const string versionId = "1.0";
         var targetRoot = Path.Combine(workspace, "src", "Assets", "BuiltinVersion", versionId);
 
@@ -40,12 +49,12 @@ internal static class Program
             Kind = "version",
             Name = $"内置版本 {versionId}",
             Version = versionId,
-            EntryRoles = new List<string> { "AdapterRole", "PlannerPlanningRole", "TestPlannerAnalysisRole", "LppDailyRole" },
+            EntryRoles = new List<string> { "AdapterRole", "PlannerPlanningRole", "TestPlannerAnalysisRole", "LppDailyRole", "CodeFacetManagerRole" },
             Roles = roles.Select(r => r.RoleId).ToList(),
             Delegations = delegations.Select(d => d.TypeId).ToList(),
             Reports = reports.Select(r => r.TypeId).ToList(),
             Prompts = CollectPromptIds(roles, delegations),
-            Tools = new List<string> { "basis", "ams" },
+            Tools = EngineToolCatalog.Packages.Keys.ToList(), // ADR 0041：basis/ams 拆分后的细粒度包清单
         };
 
         Directory.CreateDirectory(targetRoot);

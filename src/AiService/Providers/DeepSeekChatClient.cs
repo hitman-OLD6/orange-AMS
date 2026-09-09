@@ -25,7 +25,8 @@ public sealed class DeepSeekChatClient : IAiServiceClient
         _reasoningEffort = "medium",
         _endpoint = "https://api.deepseek.com",
         _requestTimeout = TimeSpan.FromMinutes(10),
-        _streamChunkTimeout = TimeSpan.FromSeconds(100)
+        _streamChunkTimeout = TimeSpan.FromSeconds(100),
+        _maxTokens = 32768
     };
 
     private HttpClient _httpClient = null!;
@@ -35,6 +36,7 @@ public sealed class DeepSeekChatClient : IAiServiceClient
     private string _endpoint = "";
     private TimeSpan _requestTimeout;
     private TimeSpan _streamChunkTimeout;
+    private int _maxTokens;
 
     public DeepSeekChatClient() { }
 
@@ -50,6 +52,8 @@ public sealed class DeepSeekChatClient : IAiServiceClient
             ? TimeSpan.FromSeconds(rtd) : Default._requestTimeout;
         _streamChunkTimeout = config.TryGetProperty("streamChunkTimeoutSeconds", out var sc) && sc.TryGetDouble(out var scd)
             ? TimeSpan.FromSeconds(scd) : Default._streamChunkTimeout;
+        _maxTokens = config.TryGetProperty("maxTokens", out var mt) && mt.TryGetInt32(out var mtVal)
+            ? mtVal : Default._maxTokens;
 
         _httpClient = new HttpClient
         {
@@ -69,7 +73,8 @@ public sealed class DeepSeekChatClient : IAiServiceClient
             ["enableThinking"] = Default._enableThinking,
             ["reasoningEffort"] = Default._reasoningEffort,
             ["requestTimeoutSeconds"] = Default._requestTimeout.TotalSeconds,
-            ["streamChunkTimeoutSeconds"] = Default._streamChunkTimeout.TotalSeconds
+            ["streamChunkTimeoutSeconds"] = Default._streamChunkTimeout.TotalSeconds,
+            ["maxTokens"] = Default._maxTokens
         };
 
     public async Task<AiResponse> SendAsync(AiRequest request, CancellationToken ct)
@@ -237,9 +242,9 @@ public sealed class DeepSeekChatClient : IAiServiceClient
 
             if (chunk.Choices is null || chunk.Choices.Length == 0) continue;
 
-            // 跟踪 finish_reason（取最后一个非空值）
-            if (!string.IsNullOrEmpty(chunk.Choices[0].FinishReason))
-                finishReason = chunk.Choices[0].FinishReason;
+            // 捕获 finish_reason（length=截断）——只在最后一个 chunk 携带非空值
+            if (chunk.Choices[0].FinishReason is { } fr)
+                finishReason = fr;
 
             var delta = chunk.Choices[0].Delta;
             if (delta == null) continue;
@@ -275,10 +280,9 @@ public sealed class DeepSeekChatClient : IAiServiceClient
             }
         }
 
-        // 流被截断：max_tokens 不足或服务端限制，数据不完整
-        // M6 修复：仅在有 tool_calls 时视为错误（纯文本回答 length 是正常的）
-        if (finishReason == "length" && toolCallDict.Count > 0)
-            throw new AiServiceException("", "响应被截断：max_tokens 不足，工具调用参数可能不完整", null, AiErrorCategory.ServiceUnavailable);
+        // 截断处理（2026-08-10 更改替代，见 tool-call-truncation-pending 实现 S4）：
+        // max_tokens 截断（finish_reason="length"）不是服务故障，不抛异常阻止数据进入流程。
+        // 不完整工具调用参数由 ToolExecutionSystem 参数解析层标 Error，LLM 下一轮自行重试（ADR 0027）。
 
         // 构造完整 AiResponse
         IReadOnlyList<MessageToolCall>? toolCalls = null;
@@ -297,7 +301,8 @@ public sealed class DeepSeekChatClient : IAiServiceClient
             contentBuilder.Length > 0 ? contentBuilder.ToString() : null,
             thinkingBuilder.Length > 0 ? thinkingBuilder.ToString() : null,
             toolCalls,
-            usage);
+            usage,
+            finishReason);
 
         yield return AiStreamChunk.Done(finalResponse);
     }
@@ -319,7 +324,7 @@ public sealed class DeepSeekChatClient : IAiServiceClient
             Model = _model,
             Messages = messages,
             Stream = false,
-            MaxTokens = request.Options.MaxTokens ?? 8000,
+            MaxTokens = request.Options.MaxTokens ?? _maxTokens,
             Temperature = request.Options.Temperature,
             Thinking = _enableThinking ? new DeepSeekThinking { Type = "enabled" } : null,
             ReasoningEffort = _enableThinking ? _reasoningEffort : null
@@ -400,6 +405,7 @@ public sealed class DeepSeekChatClient : IAiServiceClient
         var choice = response.Choices?[0];
         var content = choice?.Message?.Content;
         var thinkingContent = choice?.Message?.ReasoningContent;
+        var finishReason = choice?.FinishReason;
 
         IReadOnlyList<MessageToolCall>? toolCalls = null;
         if (choice?.Message?.ToolCalls is { Length: > 0 })
@@ -420,7 +426,7 @@ public sealed class DeepSeekChatClient : IAiServiceClient
                 thinkingTokens > 0 ? thinkingTokens : null);
         }
 
-        return new AiResponse(content, thinkingContent, toolCalls, usage);
+        return new AiResponse(content, thinkingContent, toolCalls, usage, finishReason);
     }
 
     private static AiServiceException TranslateHttpError(HttpStatusCode statusCode,

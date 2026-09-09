@@ -1,13 +1,14 @@
 using System.Text.Json.Nodes;
 
 using Orange.Ams.Context;
+using Orange.Ams.Handles;
 using Orange.Ams.Serialization;
 
 namespace Orange.Ams.Systems;
 
 /// <summary>
 /// 流程监视器 System——附着在 FlowMonitorModule 上，维护主 agent 的后代 agent 状态树。
-/// 活跃节点维护持久树结构并懒拉取 FlowState；归档节点从存档 JSON 惰性构建并缓存。
+/// 活跃节点维护持久树结构并懒拉取活跃状态；归档节点从存档 JSON 惰性构建并缓存。
 /// 桥接层通过 GetTreeSnapshot() 拉取全树快照，转换为 UI DTO。
 /// </summary>
 internal sealed class FlowMonitorSystem : SystemBase
@@ -27,7 +28,7 @@ internal sealed class FlowMonitorSystem : SystemBase
     //  公开 API
     // ═══════════════════════════════════════════════════════════
 
-    /// <summary>拉取完整树快照。活跃节点懒拉取 FlowState，归档节点从缓存读取。</summary>
+    /// <summary>拉取完整树快照。活跃节点懒拉取空闲态（AgentFlowModule.IsFlowIdle），归档节点从缓存读取。</summary>
     internal IReadOnlyList<MonitorNode> GetTreeSnapshot()
     {
         // 确保结构是最新的
@@ -109,9 +110,13 @@ internal sealed class FlowMonitorSystem : SystemBase
         var activeChildrenMap = new Dictionary<Guid, List<Agent>>();
         var assigned = new HashSet<Guid>();
 
-        // 第一遍：正向推导活跃父子关系（DelegationModule.ParentAgentId）
+        // 第一遍：正向推导活跃父子关系（DelegationModule.ParentAgentId）。
+        // 主 agent（IsMainAgent）不作任何 agent 的子节点——其槽 ParentAgentId 指向主通道委托的发起方，
+        // 是"委托归属"而非"父子关系"（主 agent 只作各桥接自己的根）；否则主 agent 会误挂到别的 agent 树下，
+        // 且主 agent 互投时形成环（review 第二轮严重 #1 修复）。
         foreach (var agent in allAgents)
         {
+            if (agent.IsMainAgent) continue;
             var delegation = agent.GetModule<DelegationModule>();
             var parentId = delegation?.ParentAgentId ?? Guid.Empty;
             if (parentId != Guid.Empty && byId.ContainsKey(parentId))
@@ -121,13 +126,15 @@ internal sealed class FlowMonitorSystem : SystemBase
             }
         }
 
-        // 第二遍：反向推导活跃父子关系（SubAgentBackendModule.ChildAgentId）
+        // 第二遍：反向推导活跃父子关系（AT 句柄树 TargetAgentId，委托后端服务化后不再经模块）。
+        // 主通道句柄指向的目标是主 agent，同样不作子节点。
         foreach (var agent in allAgents)
         {
-            foreach (var backend in agent.GetModules<SubAgentBackendModule>())
+            foreach (var handle in agent.DelegationHandler?.GetActiveDelegationHandles() ?? Array.Empty<AgentHandle>())
             {
-                var childId = backend.ChildAgentId;
-                if (childId != Guid.Empty && byId.TryGetValue(childId, out var child) && !assigned.Contains(childId))
+                if (handle.TargetAgentId is not Guid childId)
+                    continue;
+                if (byId.TryGetValue(childId, out var child) && !assigned.Contains(childId) && !child.IsMainAgent)
                 {
                     AddToChildMap(activeChildrenMap, agent.Id, child);
                     assigned.Add(childId);
@@ -135,17 +142,26 @@ internal sealed class FlowMonitorSystem : SystemBase
             }
         }
 
-        // 第三遍：未分配的活跃 agent 作为根节点
-        var roots = allAgents.Where(a => !assigned.Contains(a.Id)).ToList();
-
-        // 构建 MonitorNode 树
-        _activeRoots = roots.Select(r => BuildActiveNode(r, activeChildrenMap, depth: 0)).ToList();
+        // 第三遍：以 Owner（本桥接的主 agent）为唯一根——多 AT 下各桥接只产出自己的子树（S2）
+        var ownerRoot = allAgents.FirstOrDefault(a => a.Id == Owner.Id);
+        _activeRoots = ownerRoot is not null
+            ? new List<MonitorNode> { BuildActiveNode(ownerRoot, activeChildrenMap, depth: 0) }
+            : new List<MonitorNode>();
     }
 
-    private MonitorNode BuildActiveNode(Agent agent, Dictionary<Guid, List<Agent>> childrenMap, int depth)
+    private MonitorNode BuildActiveNode(Agent agent, Dictionary<Guid, List<Agent>> childrenMap, int depth, HashSet<Guid>? visited = null)
     {
+        // 环防护 + 深度上限（review 第二轮严重 #1 修复）：防御性兜底，防止异常数据成环导致无限递归栈溢出
+        visited ??= new HashSet<Guid>();
+        if (!visited.Add(agent.Id) || depth > 100)
+            return new MonitorNode { AgentId = agent.Id, IsArchived = false, DisplayName = "(循环引用)" };
+
         var role = agent.Role?.RoleId ?? "Unknown";
-        var displayName = $"{role} ({agent.Id.ToString("N")[..8]})";
+        // AT 标题（主 agent 经 SetAtTitle 设置；子 agent 无 AtTitleModule，回退派生名）
+        var title = agent.GetModule<AtTitleModule>()?.Title;
+        var displayName = !string.IsNullOrEmpty(title)
+            ? title!
+            : $"{role} ({agent.Id.ToString("N")[..8]})";
 
         var node = new MonitorNode
         {
@@ -159,33 +175,37 @@ internal sealed class FlowMonitorSystem : SystemBase
         {
             foreach (var child in activeChildren)
             {
-                var childNode = BuildActiveNode(child, childrenMap, depth + 1);
+                var childNode = BuildActiveNode(child, childrenMap, depth + 1, visited);
                 childNode.Parent = node;
                 node.Children.Add(childNode);
             }
         }
 
-        // 添加归档子节点（仅当子 agent 已不在 Registry 时，避免活跃+归档重复）
-        foreach (var backend in agent.GetModules<SubAgentBackendModule>())
+        // 添加归档子节点（仅当子 agent 已不在 Registry 时，避免活跃+归档重复）——经归档管理器句柄元数据
+        var archiveManager = agent.AgentTask?.ArchiveManager;
+        if (archiveManager is not null)
         {
-            // 子 agent 仍在 Registry -> 作为活跃子节点显示（已在上面处理），跳过归档版本
-            if (backend.ChildAgentId != Guid.Empty && AgentRegistry.Get(backend.ChildAgentId) is not null)
-                continue;
-
-            if (backend.ChildArchiveId is not null && !string.IsNullOrEmpty(backend.ChildArchiveId))
+            var metadata = archiveManager.GetChildren(agent.MainHandle?.HandleId ?? "");
+            foreach (var meta in metadata)
             {
-                // 惰性构建缓存
-                if (!_archivedCache.TryGetValue(backend.ChildArchiveId, out var archivedNode))
+                // 子 agent 仍在 Registry -> 作为活跃子节点显示（已在上面处理），跳过归档版本
+                if (meta.TargetAgentId is Guid childId && AgentRegistry.Get(childId) is not null)
+                    continue;
+
+                if (meta.ChildArchiveId is not null && !string.IsNullOrEmpty(meta.ChildArchiveId))
                 {
-                    archivedNode = BuildArchivedNodeFromArchive(backend.ChildArchiveId, backend.BoundRoleId,
-                        backend.DelegationTypeId, backend.HasReport, backend.ReportTypeId, depth: 0);
+                    if (!_archivedCache.TryGetValue(meta.ChildArchiveId, out var archivedNode))
+                    {
+                        archivedNode = BuildArchivedNodeFromArchive(meta.ChildArchiveId,
+                            meta.Purpose, meta.DelegationTypeId, false, null, depth: 0);
+                        if (archivedNode is not null)
+                            _archivedCache[meta.ChildArchiveId] = archivedNode;
+                    }
                     if (archivedNode is not null)
-                        _archivedCache[backend.ChildArchiveId] = archivedNode;
-                }
-                if (archivedNode is not null)
-                {
-                    archivedNode.Parent = node;
-                    node.Children.Add(archivedNode);
+                    {
+                        archivedNode.Parent = node;
+                        node.Children.Add(archivedNode);
+                    }
                 }
             }
         }
@@ -200,45 +220,49 @@ internal sealed class FlowMonitorSystem : SystemBase
     private void TryCacheArchivedSubtree(string archiveId)
     {
         if (_archivedCache.ContainsKey(archiveId)) return;
-        // 从父 agent 的 SubAgentBackendModule 查找归档元数据
+        // 从归档管理器句柄元数据查找归档元数据
         foreach (var agent in AgentRegistry.GetAll())
         {
-            foreach (var backend in agent.GetModules<SubAgentBackendModule>())
+            var archiveManager = agent.AgentTask?.ArchiveManager;
+            if (archiveManager is null)
+                continue;
+            var meta = archiveManager.AllMetadata().FirstOrDefault(m => m.ChildArchiveId == archiveId);
+            if (meta is not null)
             {
-                if (backend.ChildArchiveId == archiveId)
-                {
-                    var node = BuildArchivedNodeFromArchive(archiveId, backend.BoundRoleId,
-                        backend.DelegationTypeId, backend.HasReport, backend.ReportTypeId, depth: 0);
-                    if (node is not null)
-                        _archivedCache[archiveId] = node;
-                    return;
-                }
+                var node = BuildArchivedNodeFromArchive(archiveId, meta.Purpose,
+                    meta.DelegationTypeId, false, null, depth: 0);
+                if (node is not null)
+                    _archivedCache[archiveId] = node;
+                return;
             }
         }
     }
 
     private string? FindArchiveIdForDiscoveredChild(Guid agentId)
     {
-        // 当 agent 被注销时，从所有活跃 agent 的 SubAgentBackendModule 查找对应 ChildArchiveId
+        // 当 agent 被注销时，从归档管理器句柄元数据查找对应 ChildArchiveId
         foreach (var agent in AgentRegistry.GetAll())
         {
-            foreach (var backend in agent.GetModules<SubAgentBackendModule>())
-            {
-                if (backend.ChildAgentId == agentId && !string.IsNullOrEmpty(backend.ChildArchiveId))
-                    return backend.ChildArchiveId;
-            }
+            var archiveManager = agent.AgentTask?.ArchiveManager;
+            if (archiveManager is null)
+                continue;
+            var meta = archiveManager.AllMetadata().FirstOrDefault(
+                m => m.TargetAgentId == agentId && !string.IsNullOrEmpty(m.ChildArchiveId));
+            if (meta is not null)
+                return meta.ChildArchiveId;
         }
         return null;
     }
 
-    /// <summary>从存档 JSON 递归构建归档节点。</summary>
+    /// <summary>从存档 JSON 递归构建归档节点（读 HandleMetadata 条目找孙节点 + DelegationModule 读汇报状态）。</summary>
     private MonitorNode? BuildArchivedNodeFromArchive(
-        string archiveId, string boundRoleId, string delegationTypeId,
+        string archiveId, string? purpose, string? delegationTypeId,
         bool hasReport, string? reportTypeId, int depth)
     {
         if (depth > 100) return null; // 防异常深度
 
-        var displayName = $"{boundRoleId} [归档] ({ExtractAgentIdShort(archiveId)})";
+        var label = purpose ?? delegationTypeId ?? "Unknown";
+        var displayName = $"{label} [归档] ({ExtractAgentIdShort(archiveId)})";
 
         var node = new MonitorNode
         {
@@ -249,10 +273,10 @@ internal sealed class FlowMonitorSystem : SystemBase
             HasReport = hasReport,
             ReportTypeId = reportTypeId,
             DelegationTypeId = delegationTypeId,
-            BoundRoleId = boundRoleId,
+            BoundRoleId = purpose,
         };
 
-        // 递归构建归档孙节点
+        // 递归构建归档孙节点（服务化后：读 HandleMetadata 条目找孙句柄元数据 + DelegationModule 读汇报状态）
         try
         {
             var data = Owner.Archive?.Store.Load(archiveId);
@@ -261,30 +285,45 @@ internal sealed class FlowMonitorSystem : SystemBase
                 var modulesArray = data.GetArray("modules");
                 if (modulesArray is not null)
                 {
+                    // 读当前存档的 DelegationModule 汇报状态（覆盖传入，汇报权威在子 agent DelegationModule）
+                    foreach (var item in modulesArray)
+                    {
+                        if (item is not JsonObject dmObj) continue;
+                        if (dmObj.GetNullableString("typeName") != "DelegationModule") continue;
+                        var dmData = dmObj.GetObject("data");
+                        if (dmData is null) continue;
+                        node.HasReport = dmData.GetBool("hasReport");
+                        node.ReportTypeId = dmData.GetNullableString("reportTypeId");
+                        break;
+                    }
+
+                    // 读当前存档的 HandleMetadata 条目（孙句柄元数据）
                     foreach (var item in modulesArray)
                     {
                         if (item is not JsonObject moduleObj) continue;
-                        var typeName = moduleObj.GetNullableString("typeName");
-                        if (typeName != "SubAgentBackendModule") continue;
+                        if (moduleObj.GetNullableString("typeName") != ArchiveSystem.HandleMetadataTypeName) continue;
 
                         var moduleData = moduleObj.GetObject("data");
                         if (moduleData is null) continue;
+                        var metadataArr = moduleData.GetArray("metadata");
+                        if (metadataArr is null) continue;
 
-                        var childArchiveId = moduleData.GetNullableString("childArchiveId");
-                        if (string.IsNullOrEmpty(childArchiveId)) continue;
-
-                        var grandBoundRoleId = moduleData.GetNullableString("boundRoleId") ?? "Unknown";
-                        var grandDelegationTypeId = moduleData.GetNullableString("delegationTypeId") ?? "";
-                        var grandHasReport = moduleData.TryGetPropertyValue("hasReport", out var hr) && hr?.GetValue<bool>() == true;
-                        var grandReportTypeId = moduleData.GetNullableString("reportTypeId");
-
-                        var grandNode = BuildArchivedNodeFromArchive(
-                            childArchiveId, grandBoundRoleId, grandDelegationTypeId,
-                            grandHasReport, grandReportTypeId, depth + 1);
-                        if (grandNode is not null)
+                        foreach (var metaItem in metadataArr)
                         {
-                            grandNode.Parent = node;
-                            node.Children.Add(grandNode);
+                            if (metaItem is not JsonObject metaObj) continue;
+                            var childArchiveId = metaObj.GetNullableString("childArchiveId");
+                            if (string.IsNullOrEmpty(childArchiveId)) continue;
+
+                            var grandPurpose = metaObj.GetNullableString("purpose");
+                            var grandDelegationTypeId = metaObj.GetNullableString("delegationTypeId") ?? "";
+
+                            var grandNode = BuildArchivedNodeFromArchive(
+                                childArchiveId, grandPurpose, grandDelegationTypeId, false, null, depth + 1);
+                            if (grandNode is not null)
+                            {
+                                grandNode.Parent = node;
+                                node.Children.Add(grandNode);
+                            }
                         }
                     }
                 }
@@ -306,7 +345,7 @@ internal sealed class FlowMonitorSystem : SystemBase
     }
 
     // ═══════════════════════════════════════════════════════════
-    //  快照构建（懒拉取 FlowState）
+    //  快照构建（懒拉取活跃状态）
     // ═══════════════════════════════════════════════════════════
 
     private MonitorNode BuildSnapshotNode(MonitorNode source, HashSet<string> visitedArchiveIds)
@@ -318,12 +357,13 @@ internal sealed class FlowMonitorSystem : SystemBase
                 return source; // 已访问，直接返回（不递归，子节点已构建）
         }
 
-        // 活跃节点：懒拉取 FlowState
+        // 活跃节点：懒拉取活跃状态
         var snapshot = source.Clone();
         snapshot.HasActiveInternalDelegation = source.HasActiveInternalDelegation;
         if (!source.IsArchived && source.AgentId != Guid.Empty)
         {
-            snapshot.FlowState = PullFlowState(source.AgentId);
+            snapshot.IsActive = PullIsActive(source.AgentId);
+            snapshot.IsWaitingHandles = PullIsWaitingHandles(source.AgentId);
         }
 
         // 递归构建子节点
@@ -338,10 +378,18 @@ internal sealed class FlowMonitorSystem : SystemBase
         return snapshot;
     }
 
-    private FlowState? PullFlowState(Guid agentId)
+    private bool? PullIsActive(Guid agentId)
     {
         var agent = AgentRegistry.Get(agentId);
-        return agent?.AgentFlow?.FlowState;
+        if (agent?.AgentFlow is null) return null;
+        return !agent.AgentFlow.IsFlowIdle;
+    }
+
+    private bool? PullIsWaitingHandles(Guid agentId)
+    {
+        var agent = AgentRegistry.Get(agentId);
+        if (agent?.AgentFlow is null) return null;
+        return agent.AgentFlow.IsWaitingHandles;
     }
 
     // ═══════════════════════════════════════════════════════════
@@ -361,7 +409,7 @@ internal sealed class FlowMonitorSystem : SystemBase
 
 /// <summary>
 /// 流程监视器树节点（内核侧，内部类型）。
-/// 活跃节点从 RunFlowSystem 懒拉取 FlowState；归档节点 FlowState=null, IsArchived=true。
+/// 活跃节点从 RunFlowSystem 懒拉取活跃状态；归档节点 IsActive=null, IsArchived=true。
 /// 桥接层遍历此树并转换为 UI DTO（<see cref="UI.Signals.AgentTreeNodeDto"/>）。
 /// </summary>
 internal sealed class MonitorNode
@@ -371,8 +419,11 @@ internal sealed class MonitorNode
     public bool IsArchived { get; init; }
     public string DisplayName { get; init; } = "Unknown";
 
-    /// <summary>懒拉取的流程状态。活跃节点非 null，归档节点始终 null。</summary>
-    public FlowState? FlowState { get; set; }
+    /// <summary>懒拉取的活跃状态。活跃节点非 null（true=活跃，false=空闲），归档节点始终 null。</summary>
+    public bool? IsActive { get; set; }
+
+    /// <summary>懒拉取的等待句柄状态。当前步骤为 WaitHandlesStep 时 true；归档节点 null。</summary>
+    public bool? IsWaitingHandles { get; set; }
 
     /// <summary>
     /// 是否有活跃的内部委托（InternalDelegationBackendModule.IsActive && !HasReport）。
@@ -388,8 +439,8 @@ internal sealed class MonitorNode
     public List<MonitorNode> Children { get; set; } = new();
 
     // 归档元数据（仅归档节点有效）
-    public bool HasReport { get; init; }
-    public string? ReportTypeId { get; init; }
+    public bool HasReport { get; set; }
+    public string? ReportTypeId { get; set; }
     public string? DelegationTypeId { get; init; }
     public string? BoundRoleId { get; init; }
 
@@ -400,7 +451,8 @@ internal sealed class MonitorNode
         ArchiveId = ArchiveId,
         IsArchived = IsArchived,
         DisplayName = DisplayName,
-        FlowState = FlowState,
+        IsActive = IsActive,
+        IsWaitingHandles = IsWaitingHandles,
         HasReport = HasReport,
         ReportTypeId = ReportTypeId,
         DelegationTypeId = DelegationTypeId,

@@ -2,7 +2,12 @@
 
 ## 状态
 
-已确认
+**已废弃（superseded by ADR 0041 动态工具静态化）**
+
+> 2026-08-09 裁决：wrapper 方案效果很差（注意力提升有限、缓存率低、LLM 从文本 catalog 提取 schema 正确率下降），
+> 由"动态工具静态化"取代：tools 数组直接传真实 schema，工具表缓存于 `ToolRegistrySystem`，
+> 只允许 Role 切换 / MCP/provider 变更 / 工具没收等低频事件改变工具表。
+> 相关代码已 `#if false` 封存（`WrapperToolFunction`、`IToolCatalogProvider`、`ContextAdapter`/`ReplyParseSystem` 的 `UseToolCatalog` 分支、`ConfigModule.UseToolCatalog`）。
 
 ## 背景
 

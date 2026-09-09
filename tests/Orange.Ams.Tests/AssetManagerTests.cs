@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 
 using Orange.Ams.Assets;
+using Orange.Ams.Tests.TestHelpers;
 
 using Xunit;
 
@@ -13,19 +14,18 @@ namespace Orange.Ams.Tests;
 /// 覆盖：AssetVersion 解析比对、三级校验、分层加载顺序、严格/非严格版本号校对、
 /// 资产包注册表顺序 + 后加载覆盖、热插拔 LoadPackage/UnloadPackage。
 /// </summary>
+[Collection("ams-tests")]
 public class AssetManagerTests : IDisposable
 {
     private readonly string _root;
 
-    public AssetManagerTests()
+    public AssetManagerTests(TestTempDirFixture fixture)
     {
-        _root = Path.Combine(Path.GetTempPath(), "ams_asset_test_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(_root);
+        _root = fixture.CreateTempDir("ams-asset");
     }
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch { }
         // 重置注册表为纯内置（避免测试间污染）
         BuiltInDefinitions.RegisterAll();
     }

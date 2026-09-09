@@ -248,26 +248,150 @@ public class LintCoreTests
     [Fact]
     public void Compilation_多文件_类型缺失归类引用标注()
     {
-        var files = new List<string> { "a.cs", "b.cs" };
-        var contents = new List<string>
+        var dir = CreateTempDir();
+        try
         {
-            "class A { MissingType field; }",
-            "class B { }",
-        };
-        var byFile = LintCSharpChecker.CheckCompilation(files, contents);
-        var diags = byFile.Values.SelectMany(v => v).ToList();
-        // CS0246 类型缺失 → 归类"可能缺少项目引用"标注
-        var cs0246 = diags.FirstOrDefault(d => d.Code == "CS0246");
-        Assert.NotNull(cs0246);
-        Assert.Contains("缺少项目引用", cs0246.Message);
+            var a = Path.Combine(dir, "a.cs");
+            var b = Path.Combine(dir, "b.cs");
+            var files = new List<string> { a, b };
+            var contents = new List<string>
+            {
+                "class A { MissingType field; }",
+                "class B { }",
+            };
+            var byFile = LintCSharpChecker.CheckCompilation(files, contents);
+            var diags = byFile.Values.SelectMany(v => v).ToList();
+            // CS0246 类型缺失 → 归类"可能缺少项目引用"标注
+            var cs0246 = diags.FirstOrDefault(d => d.Code == "CS0246");
+            Assert.NotNull(cs0246);
+            Assert.Contains("缺少项目引用", cs0246.Message);
+        }
+        finally { TryDeleteDir(dir); }
     }
 
     [Fact]
     public void Compilation_多文件_语法错误不标注()
     {
-        var files = new List<string> { "a.cs" };
-        var contents = new List<string> { "class A { void M( { }" };
-        var byFile = LintCSharpChecker.CheckCompilation(files, contents);
-        Assert.Contains(byFile.Values.SelectMany(v => v), d => d.Severity == "error");
+        var dir = CreateTempDir();
+        try
+        {
+            var a = Path.Combine(dir, "a.cs");
+            var files = new List<string> { a };
+            var contents = new List<string> { "class A { void M( { }" };
+            var byFile = LintCSharpChecker.CheckCompilation(files, contents);
+            Assert.Contains(byFile.Values.SelectMany(v => v), d => d.Severity == "error");
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    // ═══════════════════════════════════════════
+    //  跨命名空间/引用解析修复（2026-08-13）
+    // ═══════════════════════════════════════════
+
+    [Fact]
+    public void Compilation_跨命名空间引用_不误报()
+    {
+        // 无项目组（临时目录无 csproj）：A.cs 定义类型，B.cs 经 using 跨命名空间引用 → 不报 CS0246
+        var dir = CreateTempDir();
+        try
+        {
+            var a = Path.Combine(dir, "A.cs");
+            var b = Path.Combine(dir, "B.cs");
+            File.WriteAllText(a, "namespace Lib { public class Widget { } }");
+            File.WriteAllText(b, "using Lib; class B { Widget w = new(); }");
+            var files = new List<string> { a, b };
+            var contents = files.Select(File.ReadAllText).ToList();
+            var byFile = LintCSharpChecker.CheckCompilation(files, contents);
+            var diags = byFile.Values.SelectMany(v => v).ToList();
+            Assert.DoesNotContain(diags, d => d.Code == "CS0246");
+            Assert.DoesNotContain(diags, d => d.Code == "CS0103");
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    public void Compilation_隐式using基础类型_不误报()
+    {
+        // 无显式 using，靠注入的 global using 解析 BCL 基础类型（List/FileInfo）→ 不报 CS0246/CS0103
+        var dir = CreateTempDir();
+        try
+        {
+            var a = Path.Combine(dir, "A.cs");
+            File.WriteAllText(a, "class A { void M() { var l = new List<int>(); var f = new System.IO.FileInfo(\"x\"); } }");
+            var files = new List<string> { a };
+            var contents = new List<string> { File.ReadAllText(a) };
+            var byFile = LintCSharpChecker.CheckCompilation(files, contents);
+            var diags = byFile.Values.SelectMany(v => v).ToList();
+            Assert.DoesNotContain(diags, d => d.Code == "CS0246");
+            Assert.DoesNotContain(diags, d => d.Code == "CS0103");
+            Assert.DoesNotContain(diags, d => d.Code == "CS8632");
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    public void Compilation_无csproj目录补全_同目录类型不误报()
+    {
+        // 无 csproj 组：只请求 a/c，a 引用 b 定义的类型 → 目录补全后不报 CS0246（I-Q2 裁决）
+        var dir = CreateTempDir();
+        try
+        {
+            var a = Path.Combine(dir, "a.cs");
+            var b = Path.Combine(dir, "b.cs");
+            var c = Path.Combine(dir, "c.cs");
+            File.WriteAllText(a, "class A { B b = new B(); }");
+            File.WriteAllText(b, "class B { }");
+            File.WriteAllText(c, "class C { }");
+            var byFile = LintCSharpChecker.CheckCompilation(
+                new List<string> { a, c },
+                new List<string> { File.ReadAllText(a), File.ReadAllText(c) });
+            var diags = byFile.Values.SelectMany(v => v).ToList();
+            Assert.DoesNotContain(diags, d => d.Code == "CS0246");
+        }
+        finally { TryDeleteDir(dir); }
+    }
+
+    [Fact]
+    public void Compilation_跨项目引用_目标未构建不误报()
+    {
+        // 有 csproj 组：Core 引用未构建的 Interfaces → 源码补全后不报 CS0246（I-Q1 裁决）
+        var root = CreateTempDir();
+        try
+        {
+            var interfacesDir = Path.Combine(root, "Interfaces");
+            Directory.CreateDirectory(interfacesDir);
+            File.WriteAllText(Path.Combine(interfacesDir, "Interfaces.csproj"),
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>Interfaces</AssemblyName></PropertyGroup></Project>");
+            var ifaceFile = Path.Combine(interfacesDir, "IEventPipeline.cs");
+            File.WriteAllText(ifaceFile, "namespace Interfaces { public interface IEventPipeline { void Run(); } }");
+
+            var coreDir = Path.Combine(root, "Core");
+            Directory.CreateDirectory(coreDir);
+            File.WriteAllText(Path.Combine(coreDir, "Core.csproj"),
+                "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><AssemblyName>Core</AssemblyName></PropertyGroup>" +
+                "<ItemGroup><ProjectReference Include=\"..\\Interfaces\\Interfaces.csproj\" /></ItemGroup></Project>");
+            var coreFile = Path.Combine(coreDir, "EventPipeline.cs");
+            File.WriteAllText(coreFile, "using Interfaces; public class EventPipeline : IEventPipeline { public void Run() { } }");
+
+            var byFile = LintCSharpChecker.CheckCompilation(
+                new List<string> { ifaceFile, coreFile },
+                new List<string> { File.ReadAllText(ifaceFile), File.ReadAllText(coreFile) });
+            var diags = byFile.Values.SelectMany(v => v).ToList();
+            Assert.DoesNotContain(diags, d => d.Code is "CS0246" or "CS0234");
+        }
+        finally { TryDeleteDir(root); }
+    }
+
+    private static string CreateTempDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "ams-lint-core-" + Guid.NewGuid().ToString("N")[..8]);
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void TryDeleteDir(string dir)
+    {
+        try { Directory.Delete(dir, recursive: true); }
+        catch { /* 忽略 */ }
     }
 }

@@ -5,20 +5,21 @@
   "promptFragmentId": "UITesterRole",
   "allowedDelegationTypes": [],
   "allowedToolNames": [
-    "ams_SubmitReport",
-    "basis_ListWindows",
-    "basis_FocusWindow",
-    "basis_ReleaseFocus",
-    "basis_ExecuteActions",
-    "basis_TakeScreenshot",
-    "basis_ExecuteShell",
-    "basis_OpenFileWindow",
-    "basis_AdjustFileWindow",
-    "basis_CloseFileWindow",
-    "basis_ListDirectory",
-    "basis_SearchFiles",
-    "basis_SearchContent",
-    "basis_GetWorkspaceInfo"
+    "delegation_SubmitReport",
+    "uitest_ListWindows",
+    "uitest_FocusWindow",
+    "uitest_ReleaseFocus",
+    "uitest_ExecuteActions",
+    "uitest_TakeScreenshot",
+    "shell_ExecuteShell",
+    "file-op_ListDirectory",
+    "file-find_SearchFiles",
+    "file-find_SearchContent",
+    "workspace_GetWorkspaceInfo"
+  ],
+  "allowedPackages": [
+    "file-window",
+    "file-read"
   ],
   "allowedTags": [],
   "mainAgentWorkspaceDocs": [],
@@ -30,11 +31,8 @@
   "requiredModalities": [
     "IVisionCapable"
   ],
-  "scoringWeights": {
-    "quality": 120,
-    "price": 60,
-    "cacheHitRate": 0.8
-  },
+  "keyword": "HighQuality",
+  "cachePreferring": false,
   "phaseConfig": null,
   "isEntryRole": false
 }

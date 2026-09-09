@@ -1,5 +1,6 @@
 using Orange.Ams;
 using Orange.Ams.AiService;
+using Orange.Ams.Handles;
 using Orange.Ams.Serialization;
 using Orange.Ams.Tools;
 
@@ -36,6 +37,7 @@ public static class TestAgentFactory
             new AgentFlowModule());
 
         var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
 
         // Agent 构造函数自动注册 Role/Instruction/Conversation 贡献者
         return agent;
@@ -66,7 +68,9 @@ public static class TestAgentFactory
             new ArchiveModule(TestStore),
             new AgentFlowModule());
 
-        return AgentBuilder.Create(options);
+        var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
+        return agent;
     }
 
     /// <summary>创建包含 workspaceRoot 的 ConfigBase（测试辅助）。</summary>
@@ -99,6 +103,7 @@ public static class TestAgentFactory
             new AgentFlowModule());
 
         var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
         return agent;
     }
 
@@ -106,10 +111,18 @@ public static class TestAgentFactory
     /// 创建测试用 Agent，加载真实 DeepSeek API 配置。
     /// 用于端到端流程测试。
     /// </summary>
-    [Obsolete("使用相对路径，后期引入框架配置后重写")]
+    /// <remarks>
+    /// AMS 根目录解析（路径边界裁定 2026-08-09，替代原 5 级上跳假设）：
+    /// 1. 环境变量 <c>AMS_ROOT_DIRECTORY</c>（显式指定，推荐）；
+    /// 2. 兜底：从 AppContext.BaseDirectory 向上最多跳 6 级找含 ai-services 的目录（兼容旧测试布局）。
+    /// </remarks>
     public static Agent CreateWithDeepSeek(ToolRegistryModule? toolRegistry = null)
     {
-        var amsRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var amsRoot = Environment.GetEnvironmentVariable("AMS_ROOT_DIRECTORY");
+        if (string.IsNullOrWhiteSpace(amsRoot))
+        {
+            amsRoot = FindAmsRootUpward(AppContext.BaseDirectory);
+        }
         var manager = new AiServiceManager();
         manager.LoadFromDirectory(amsRoot);
 
@@ -132,7 +145,25 @@ public static class TestAgentFactory
             new AgentFlowModule());
 
         var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
         return agent;
+    }
+
+    /// <summary>
+    /// 从 start 向上查找含 ai-services 目录的 AMS 根（最多 8 级）。
+    /// 替代原固定 5 级上跳（路径边界裁定 2026-08-09）：向上找实际目录，不假设固定层深。
+    /// </summary>
+    private static string FindAmsRootUpward(string start)
+    {
+        var dir = new DirectoryInfo(start);
+        for (var i = 0; i < 8 && dir is not null; i++)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "ai-services")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        // 找不到时回退 start（AiServiceManager 会自动创建 ai-services 占位，抛"未配置"异常）
+        return Path.GetFullPath(start);
     }
 
     /// <summary>
@@ -142,7 +173,7 @@ public static class TestAgentFactory
     public static void RegisterGetCurrentTime(ToolRegistryModule registry)
     {
         var tool = new ToolFunctionFromDelegate(
-            "basis",
+            "workspace",
             "GetCurrentTime",
             "获取指定时区的当前日期和时间",
             new List<ToolParameter>

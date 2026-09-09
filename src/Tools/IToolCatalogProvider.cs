@@ -1,3 +1,9 @@
+#if false
+// ═══════════════════════════════════════════
+//  封存：工具目录提供者接口（ADR 0039 工具 Schema 后置模式，已废弃）
+//  裁决（2026-08-09）：wrapper 方案效果很差，动态工具静态化（tool-static-table）取而代之。
+//  相关：WrapperToolFunction、ToolRegistrySystem.BuildCatalog、ContextAdapter/ReplyParseSystem 的 UseToolCatalog 分支。
+// ═══════════════════════════════════════════
 namespace Orange.Ams.Tools;
 
 /// <summary>
@@ -14,3 +20,4 @@ public interface IToolCatalogProvider
     /// </summary>
     string BuildCatalog();
 }
+#endif

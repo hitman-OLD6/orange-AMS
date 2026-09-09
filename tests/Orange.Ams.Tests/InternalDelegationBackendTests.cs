@@ -3,6 +3,7 @@ using System.Text.Json;
 using Orange.Ams.AiService;
 using Orange.Ams.Context;
 using Orange.Ams.Context.Records;
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Serialization;
 using Orange.Ams.Systems;
@@ -25,11 +26,13 @@ public class InternalDelegationBackendTests : IDisposable
 
     private static void RegisterDebugDefinitions()
     {
+        // 幂等独立注册——不得用 DebugOriginRole 作为 DebugTargetRole 的注册哨兵：
+        // 并行测试下其它测试类可能只注册 DebugOriginRole（如 ReportContentStateTests），
+        // 若此处共享哨兵会漏注册 DebugTargetRole，导致 SwitchRole 抛 ArgumentException。
         if (RoleDefinitionRegistry.Get("DebugOriginRole") is null)
-        {
             RoleDefinitionRegistry.Register(DebugOriginRole.Definition);
+        if (RoleDefinitionRegistry.Get("DebugTargetRole") is null)
             RoleDefinitionRegistry.Register(DebugTargetRole.Definition);
-        }
 
         if (DelegationTypeRegistry.Get("DebugInternalDelegation") is null)
         {
@@ -56,7 +59,9 @@ public class InternalDelegationBackendTests : IDisposable
             new DelegationHandlerModule(),
             new ArchiveModule(new InMemoryArchiveStore()),
             new AgentFlowModule());
-        return (AgentBuilder.Create(options), toolRegistry);
+        var agent = AgentBuilder.Create(options);
+        agent.AgentTask = new AgentTask(agent); // 测试环境注入 AT（句柄中心重构后依赖）
+        return (agent, toolRegistry);
     }
 
     /// <summary>等待 InternalDelegationContextModule 注册到 agent（ExecuteAsync 异步注册）。</summary>
@@ -125,12 +130,13 @@ public class InternalDelegationBackendTests : IDisposable
         var messages = injectOp.Entry.ToMessages();
         Assert.Single(messages);
         Assert.Contains("delegation-goal", messages[0].Tags);
-        Assert.Contains("ams_SubmitReport", messages[0].Fragments[0].Content);
+        Assert.Contains("delegation_SubmitReport", messages[0].Fragments[0].Content);
     }
 
     [Fact]
-    public void ContextModule_GetVisibleTools_ReturnsSubmitReport()
+    public void ContextModule_静态化_不再贡献工具可见性()
     {
+        // ADR 0041：delegation 包由 Role 白名单静态提供，contextModule 不再实现 IToolVisibilityContributor
         RegisterDebugDefinitions();
         var (agent, _) = CreateAgent(DebugOriginRole.Definition);
 
@@ -140,8 +146,7 @@ public class InternalDelegationBackendTests : IDisposable
         var contextModule = new InternalDelegationContextModule("test", backend);
         contextModule.Register(agent);
 
-        var tools = contextModule.GetVisibleTools();
-        Assert.Contains("ams_SubmitReport", tools);
+        Assert.IsNotType<Orange.Ams.Tools.IToolVisibilityContributor>(contextModule, exactMatch: false);
     }
 
     [Fact]
@@ -192,7 +197,7 @@ public class InternalDelegationBackendTests : IDisposable
 
         // 模拟目标 role 调 SubmitReport
         var ctx = new ToolCallContext("test-call", new Dictionary<string, object?>(), agent);
-        var result = await DelegationTools.SubmitReport("Success", """{"result":"done"}""", ctx);
+        var result = await DelegationTools.SubmitReport("Success", """{"result":"done"}""", null, ctx);
         Assert.Equal(ToolResultStatus.Success, result.Status);
 
         // 等待 ExecuteAsync 完成
@@ -216,8 +221,9 @@ public class InternalDelegationBackendTests : IDisposable
 
         await WaitForContextModuleAsync(agent);
 
-        // 触发中断
-        handle.RequestAbort();
+        // 触发中断（S6 迁移，ForceStop/句柄 Stop 已废弃）：模块类委托中止经后端 Abort
+        // （S6.1：Abort 语义保留，ReportTcs.SetResult(Failure) 快速解除 await）
+        backend.BackendSystem?.Abort();
 
         var report = await handle.ReportTask.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("Failure", report.ReportTypeId);
@@ -241,7 +247,7 @@ public class InternalDelegationBackendTests : IDisposable
         var contextModule = await WaitForContextModuleAsync(agent);
 
         var ctx = new ToolCallContext("call-1", new Dictionary<string, object?>(), agent);
-        var result = await DelegationTools.SubmitReport("Success", """{"status":"success"}""", ctx);
+        var result = await DelegationTools.SubmitReport("Success", """{"status":"success"}""", null, ctx);
 
         Assert.Equal(ToolResultStatus.Success, result.Status);
         Assert.True(backend.HasReport);
@@ -262,7 +268,7 @@ public class InternalDelegationBackendTests : IDisposable
         var (agent, _) = CreateAgent(DebugOriginRole.Definition);
 
         var ctx = new ToolCallContext("call-1", new Dictionary<string, object?>(), agent);
-        var result = await DelegationTools.SubmitReport("Success", """{"result":"x"}""", ctx);
+        var result = await DelegationTools.SubmitReport("Success", """{"result":"x"}""", null, ctx);
 
         Assert.Equal(ToolResultStatus.Error, result.Status);
         Assert.Contains("无活跃委托", result.ErrorMessage ?? "");
@@ -281,10 +287,10 @@ public class InternalDelegationBackendTests : IDisposable
         var rppm = agent.GetModule<RecordPostProcessModule>()!;
         var currentRole = agent.Role!.RoleId; // "DebugOriginRole"
 
-        // 构造 ParseResultEntry，AssistantRecord 的 OwnerRoleId = "CompressionRole"
+        // 构造 ParseResultEntry，AssistantRecord 的 OwnerRoleId = "ContextManagerRole"
         var parseEntry = new ParseResultEntry("build-comp");
         parseEntry.SetAssistantRecord(new AssistantRecord(
-            "rec-comp", "压缩 role 的内容", DateTime.UtcNow, null, "CompressionRole"));
+            "rec-comp", "上下文管理者 role 的内容", DateTime.UtcNow, null, "ContextManagerRole"));
 
         var operations = new ContextOperationContainer();
         operations.Add(new InjectOperation("conversation", parseEntry));
@@ -356,17 +362,13 @@ public class InternalDelegationBackendTests : IDisposable
         backend.DelegationJson = """{"task":"test"}""";
         agent.RegisterBackendModule(backend);
         agent.ContextManager!.RegisterContributor(backend);
-        agent.ToolRegistry!.RegisterVisibilityContributor(backend);
 
         var contextModule = new InternalDelegationContextModule("委托内容", backend);
         contextModule.Register(agent);
         agent.ContextManager!.RegisterContributor(contextModule);
-        agent.ToolRegistry!.RegisterVisibilityContributor(contextModule);
 
         // 调用 RestoreAsync（模拟读档重建时的流程）
-        var handle = new DelegationHandle(backend.DelegationId,
-            onAbort: () => backend.BackendSystem?.Abort(),
-            onArchive: () => backend.BackendSystem?.Archive());
+        var handle = new AgentHandle(backend.DelegationId, null);
         backend.SetHandle(handle);
         backend.BackendSystem!.RestoreAsync(handle);
 
@@ -389,7 +391,6 @@ public class InternalDelegationBackendTests : IDisposable
         backend.WriteReport("Success", """{"result":"completed"}""");
         agent.RegisterBackendModule(backend);
         agent.ContextManager!.RegisterContributor(backend);
-        agent.ToolRegistry!.RegisterVisibilityContributor(backend);
 
         // 归档
         var archiveId = agent.Archive!.ArchiveSystem!.Archive(agent, ArchiveReason.ReportSubmitted);
@@ -416,7 +417,7 @@ public class InternalDelegationBackendTests : IDisposable
     // ═══════════════════════════════════════════
 
     [Fact]
-    public async Task RequestInternalDelegation_CreatesBackendAndPostsRoleSwitch()
+    public async Task RequestInternalDelegation_CreatesBackendAndSwitchesRole()
     {
         RegisterDebugDefinitions();
         var (agent, _) = CreateAgent(DebugOriginRole.Definition);
@@ -443,9 +444,12 @@ public class InternalDelegationBackendTests : IDisposable
         Assert.Equal("DebugOriginRole", ibm.OriginRoleId);
         Assert.True(ibm.IsActive);
 
+        // R9：role 切换是工具执行的同步副作用——RequestInternalDelegation 后当前 role 已切到目标 role
+        Assert.Equal("DebugTargetRole", agent.Role!.RoleId);
+
         // 清理：提交汇报让 ExecuteAsync 完成
         var reportCtx = new ToolCallContext("call-2", new Dictionary<string, object?>(), agent);
-        await DelegationTools.SubmitReport("Success", """{"result":"done"}""", reportCtx);
+        await DelegationTools.SubmitReport("Success", """{"result":"done"}""", null, reportCtx);
 
         // 等待 ExecuteAsync 完成
         var handle = agent.DelegationHandler!.FindActiveInternalBackend("DebugTargetRole");

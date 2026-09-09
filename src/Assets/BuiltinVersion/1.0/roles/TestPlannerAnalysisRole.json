@@ -8,25 +8,27 @@
     "CodeAnalysis"
   ],
   "allowedToolNames": [
-    "basis_GetWorkspaceInfo",
-    "basis_ListDirectory",
-    "basis_SearchFiles",
-    "basis_SearchContent",
-    "basis_OpenFileWindow",
-    "basis_AdjustFileWindow",
-    "basis_CloseFileWindow",
-    "ams_UpdatePlan",
-    "ams_SubmitDelegation",
-    "ams_ListDelegation",
-    "ams_GetDelegationSchema",
-    "basis_GetCurrentTime",
-    "basis_OpenWorkspaceDoc",
-    "basis_ReplaceWorkspaceDoc",
-    "basis_RewriteWorkspaceDoc",
-    "basis_CloseWorkspaceDocWindows",
-    "ams_ListSkills",
-    "ams_ReadSkill",
-    "ams_CloseSkill"
+    "workspace_GetWorkspaceInfo",
+    "file-op_ListDirectory",
+    "file-find_SearchFiles",
+    "file-find_SearchContent",
+    "phased-planning_UpdatePlan",
+    "delegation_SubmitDelegation",
+    "delegation_ListDelegation",
+    "delegation_GetDelegationSchema",
+    "workspace_GetCurrentTime",
+    "workspace-doc_OpenWorkspaceDoc",
+    "workspace-doc_ReplaceWorkspaceDoc",
+    "workspace-doc_RewriteWorkspaceDoc",
+    "workspace-doc_CloseWorkspaceDocWindows",
+    "skill_ListSkills",
+    "skill_ReadSkill",
+    "skill_CloseSkill"
+  ],
+  "allowedPackages": [
+    "phased-planning",
+    "file-window",
+    "file-read"
   ],
   "allowedTags": [],
   "mainAgentWorkspaceDocs": [
@@ -42,11 +44,8 @@
   "advanceTargetRoleId": "TestPlannerBuildingRole",
   "roleConfigs": null,
   "requiredModalities": [],
-  "scoringWeights": {
-    "quality": 35,
-    "price": 8,
-    "cacheHitRate": 2.5
-  },
+  "keyword": "HighQuality",
+  "cachePreferring": false,
   "phaseConfig": {
     "phaseRoleIds": [
       "TestPlannerAnalysisRole",

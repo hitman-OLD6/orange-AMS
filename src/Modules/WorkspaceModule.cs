@@ -23,8 +23,8 @@ public sealed class WorkspaceModule : ModuleBase, IContextContributor
         UserDocName, ProjectDocName, CommunicationDocName, RuleDocName,
     };
 
-    /// <summary>注入的上下文 section。</summary>
-    private const string InjectSection = "instruction";
+    /// <summary>注入的上下文 section（中间区：环境信息动态，不参与前缀缓存）。</summary>
+    private const string InjectSection = "workspace";
 
     /// <summary>构建上下文：先注入根目录信息，再按声明表注入工作区文档内容。</summary>
     public ContextOperationContainer Build(ContextOperationContainer operations, BuildContext context)
@@ -87,7 +87,8 @@ public sealed class WorkspaceModule : ModuleBase, IContextContributor
     private static InjectOperation CreateInject(string text)
     {
         var id = Guid.NewGuid().ToString("N");
-        var msg = new Message(id, AuthorRole.System, new[] { new Fragment(id, text) });
+        // grill-context-section-ordering：非唯一 system 改 user role
+        var msg = new Message(id, AuthorRole.User, new[] { new Fragment(id, text) });
         return new InjectOperation(InjectSection, new SingleMessageEntry(id, msg));
     }
 

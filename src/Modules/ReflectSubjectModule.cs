@@ -44,7 +44,9 @@ public sealed class ReflectSubjectModule : ModuleBase, IContextContributor
     }
 
     /// <summary>
-    /// 构建上下文：注入反思对象到 system section。
+    /// 构建上下文：注入反思对象到 role-prompt section（中间区）。
+    /// grill-context-section-ordering（I6b）：反思对象 = 原 role 提示词全文，语义与角色提示词同类，
+    /// 改 User role 后注入 role-prompt section（系统提示词唯一来源为指令模块基础指令）。
     /// 包装格式与 RoleModule 反思注入一致（&lt;prompt-fragment id/version/path/editable&gt;），
     /// 附加"反思对象"标注使反思者明确本次优化目标。
     /// </summary>
@@ -67,9 +69,9 @@ public sealed class ReflectSubjectModule : ModuleBase, IContextContributor
            $"{Content}");
 
         var fragment = new Fragment(Guid.NewGuid().ToString(), text);
-        var message = new Message(Guid.NewGuid().ToString(), AuthorRole.System, new[] { fragment });
+        var message = new Message(Guid.NewGuid().ToString(), AuthorRole.User, new[] { fragment });
         var entry = new SingleMessageEntry(Guid.NewGuid().ToString(), message);
-        operations.Add(new InjectOperation("system", entry));
+        operations.Add(new InjectOperation("role-prompt", entry));
         return operations;
     }
 }

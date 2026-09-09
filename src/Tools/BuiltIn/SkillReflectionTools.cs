@@ -15,7 +15,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 ///   （补丁替换 / 整体重写正文保留 front matter），直写盘即时生效，窗口自动同步。
 /// - CloseSkillEdit：移除 skill 编辑窗口。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("skill")]
 public static class SkillReflectionTools
 {
     // ═══════════════════════════════════════════
@@ -58,11 +58,10 @@ public static class SkillReflectionTools
             var fileContent = BuildSkillFile(name, description, content);
             AtomicWrite(skillPath, fileContent);
 
-            // 打开 skill 编辑窗口：注入全文 + 贡献编辑工具可见性
-            var module = new SkillEditModule(skillId, content);
+            // 打开 skill 编辑窗口：注入全文
+            var module = new SkillEditModule(skillId, content, context.Agent.Role?.RoleId ?? "");
             module.Register(context.Agent);
             context.Agent.ContextManager!.RegisterContributor(module);
-            context.Agent.ToolRegistry!.RegisterVisibilityContributor(module);
 
             var result = new
             {
@@ -82,7 +81,7 @@ public static class SkillReflectionTools
 
     /// <summary>
     /// 补丁替换 skill 文件正文中的文本（oldText 必须唯一匹配）。按 skillId 直写盘，即时生效，编辑窗口自动同步。
-    /// 双变体匹配（原样 + 归一化到文件行尾风格），对齐 BasicTools.ReplaceInFile。
+    /// 双变体匹配（原样 + 归一化到文件行尾风格），对齐 ToolHelpers.ReplaceInFile。
     /// </summary>
     [ToolFunction("补丁替换 skill 文件内容（oldText 必须唯一匹配）。按 skillId 定位平铺 .md 或文件夹 SKILL.md 直写盘，编辑窗口自动同步。")]
     public static ToolResult ReplaceInSkill(
@@ -105,10 +104,10 @@ public static class SkillReflectionTools
                 return ToolResult.Error(context.ToolCallId, $"skill 文件不存在: {skillId}（请先 CreateSkill）");
 
             var current = File.ReadAllText(skillPath);
-            var fileLineEnding = BasicTools.DetectLineEnding(current);
+            var fileLineEnding = ToolHelpers.DetectLineEnding(current);
 
-            // 双变体匹配：原样 + 归一化到文件行尾风格（对齐 BasicTools.ReplaceInFile）
-            var normalizedOldText = BasicTools.NormalizeLineEndings(oldText, fileLineEnding);
+            // 双变体匹配：原样 + 归一化到文件行尾风格（对齐 ToolHelpers.ReplaceInFile）
+            var normalizedOldText = ToolHelpers.NormalizeLineEndings(oldText, fileLineEnding);
             var countOriginal = CountOccurrences(current, oldText);
             var countNormalized = oldText != normalizedOldText
                 ? CountOccurrences(current, normalizedOldText)
@@ -124,7 +123,7 @@ public static class SkillReflectionTools
             if (matchedCount > 1)
                 return ToolResult.Error(context.ToolCallId, $"oldText 在 skill 文件中出现 {matchedCount} 次，不唯一。请提供更多上下文使匹配唯一");
 
-            var normalizedNewText = BasicTools.NormalizeLineEndings(newText, fileLineEnding);
+            var normalizedNewText = ToolHelpers.NormalizeLineEndings(newText, fileLineEnding);
             var updated = current.Replace(matchedOldText, normalizedNewText);
             AtomicWrite(skillPath, updated);
 
@@ -197,7 +196,6 @@ public static class SkillReflectionTools
             if (module is null)
                 return ToolResult.Error(context.ToolCallId, $"skill 编辑窗口不存在: {skillId}");
 
-            context.Agent.ToolRegistry!.UnregisterVisibilityContributor(module);
             context.Agent.ContextManager!.UnregisterContributor(module);
             context.Agent.RemoveModule(module);
 
@@ -220,15 +218,15 @@ public static class SkillReflectionTools
 
     /// <summary>
     /// 原子写入（临时文件 + File.Move），UTF8 无 BOM。
-    /// 覆盖已有非空文件时自适应原始行尾风格（对齐 BasicTools.WriteFile），避免破坏原文件行尾。
+    /// 覆盖已有非空文件时自适应原始行尾风格（对齐 ToolHelpers.WriteFile），避免破坏原文件行尾。
     /// </summary>
     private static void AtomicWrite(string path, string content)
     {
         // 覆盖已有非空文件时，自适应原始行尾风格
         if (File.Exists(path) && new FileInfo(path).Length > 0)
         {
-            var fileLineEnding = BasicTools.DetectLineEndingFromFile(path);
-            content = BasicTools.NormalizeLineEndings(content, fileLineEnding);
+            var fileLineEnding = ToolHelpers.DetectLineEndingFromFile(path);
+            content = ToolHelpers.NormalizeLineEndings(content, fileLineEnding);
         }
 
         var tempPath = path + ".tmp";

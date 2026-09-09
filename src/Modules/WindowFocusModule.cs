@@ -235,10 +235,11 @@ public sealed class WindowFocusModule : ModuleBase, IContextContributor, IExtend
                 placeholderMessage.Owner = this;
                 var placeholderEntry = new SingleMessageEntry(buildId + "#entry", placeholderMessage);
 
-                if (anchorBuildId is not null && TryFindTargetInOperations(operations, anchorBuildId))
+                if (anchorBuildId is not null
+                    && operations.FindConversationSection(anchorBuildId) is { } section)
                 {
-                    operations.Add(new InsertAfterOperation("conversation", anchorBuildId, labelEntry));
-                    operations.Add(new InsertAfterOperation("conversation", labelEntry.BuildId, placeholderEntry));
+                    operations.Add(new InsertAfterOperation(section, anchorBuildId, labelEntry));
+                    operations.Add(new InsertAfterOperation(section, labelEntry.BuildId, placeholderEntry));
                     anchorBuildId = placeholderEntry.BuildId;
                 }
                 else
@@ -363,21 +364,6 @@ public sealed class WindowFocusModule : ModuleBase, IContextContributor, IExtend
         }
 
         return null;
-    }
-
-    /// <summary>扫描操作容器，检查是否存在目标 BuildId 的 InjectOperation 到 conversation section。</summary>
-    private static bool TryFindTargetInOperations(ContextOperationContainer operations, string targetBuildId)
-    {
-        foreach (var op in operations.Operations)
-        {
-            if (op is InjectOperation inject
-                && inject.Section == "conversation"
-                && inject.Entry.BuildId == targetBuildId)
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     /// <inheritdoc />

@@ -1,8 +1,7 @@
+using Orange.Ams.Handles;
 using Orange.Ams.Modules;
 using Orange.Ams.Tests.TestHelpers;
 using Xunit;
-
-using SubAgentBackendModule = Orange.Ams.SubAgentBackendModule;
 
 namespace Orange.Ams.Tests;
 
@@ -11,20 +10,14 @@ namespace Orange.Ams.Tests;
 /// 批量撤销引擎（BatchUndo from/pathPrefix/越权挡路、UndoLast）、Redo（单文件/全局）、
 /// 委托递归撤销（UndoDelegation recursive）、元信息展示（ToolName/Description/CanUndo、旧镜像容错）。
 /// </summary>
-public class FileHistoryModuleBatchTests : IDisposable
+[Collection("ams-tests")]
+public class FileHistoryModuleBatchTests
 {
-    private readonly string _tempRoot =
-        Path.Combine(Path.GetTempPath(), "ams-fhmb-" + Guid.NewGuid().ToString("N"));
+    private readonly string _tempRoot;
 
-    public FileHistoryModuleBatchTests()
+    public FileHistoryModuleBatchTests(TestTempDirFixture fixture)
     {
-        Directory.CreateDirectory(_tempRoot);
-    }
-
-    public void Dispose()
-    {
-        if (Directory.Exists(_tempRoot))
-            Directory.Delete(_tempRoot, recursive: true);
+        _tempRoot = fixture.CreateTempDir("ams-fhmb");
     }
 
     private Agent CreateAgent() => TestAgentFactory.CreateWithWorkspaceRoot(_tempRoot);
@@ -52,16 +45,12 @@ public class FileHistoryModuleBatchTests : IDisposable
     private FileOperationStack LoadStack(string filePath)
         => FileOperationStore.GetInstance(_tempRoot).Load(filePath)!;
 
-    /// <summary>注册直接委托后端并重建映射（GetBackends 依赖 _backends）。</summary>
-    private static SubAgentBackendModule RegisterBackend(Agent parent, string delegationId, Guid childAgentId)
+    /// <summary>注册直接委托句柄（AT 句柄树，TargetAgentId 指向子 agent）。</summary>
+    private static void RegisterBackend(Agent parent, string delegationId, Guid childAgentId)
     {
-        var backend = new SubAgentBackendModule(delegationId, "CodeAnalysis", "CodeAnalyzerRole")
-        {
-            ChildAgentId = childAgentId,
-        };
-        parent.RegisterBackendModule(backend);
-        parent.DelegationHandler!.RebuildMappings(parent);
-        return backend;
+        parent.AgentTask ??= new AgentTask(parent);
+        var handle = parent.AgentTask.CreateAgentHandle(parent.MainHandle!, delegationId, null);
+        handle.SetTargetAgentId(childAgentId);
     }
 
     // ═══════════════════════════════════════════
@@ -405,17 +394,7 @@ public class FileHistoryModuleBatchTests : IDisposable
         Assert.True(module.ApplyOperation(file, WriteOp(agentId, null, "new", "base"), "base"));
         File.WriteAllText(file, "new");
 
-        // 有记录：批量工具可见；无 redo：Redo 工具不可见
-        var before = module.GetVisibleTools();
-        Assert.Contains("ams_BatchUndo", before);
-        Assert.Contains("ams_UndoLast", before);
-        Assert.DoesNotContain("RedoFileChange", before);
-        Assert.DoesNotContain("RedoLast", before);
-
-        // 撤销后产生 redo：Redo 工具可见
+        // ADR 0041：撤销工具可见性不再随 redo 状态变化（静态提供）；此处仅验证撤销功能本身
         Assert.True(module.UndoFile(file, agentId).ErrorMessage is null);
-        var after = module.GetVisibleTools();
-        Assert.Contains("RedoFileChange", after);
-        Assert.Contains("RedoLast", after);
     }
 }

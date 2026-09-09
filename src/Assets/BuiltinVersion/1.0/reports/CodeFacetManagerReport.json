@@ -1,0 +1,30 @@
+{
+  "typeId": "CodeFacetManagerReport",
+  "name": "代码功能管理者结果",
+  "description": "代码功能管理者委托的专属成功汇报，必须包含完成状态和功能面任务成果摘要。",
+  "jsonSchema": {
+    "type": "object",
+    "properties": {
+      "Status": {
+        "type": "string",
+        "description": "完成状态：success（成功）/ partial（部分完成）/ failure（失败）"
+      },
+      "Summary": {
+        "type": "string",
+        "description": "功能面任务成果摘要"
+      },
+      "Files": {
+        "type": "string",
+        "description": "涉及文件列表：本次功能面任务修改/新增/分析的文件"
+      },
+      "RemainingIssues": {
+        "type": "string",
+        "description": "遗留问题：未完成项、后续建议"
+      }
+    },
+    "required": [
+      "Status",
+      "Summary"
+    ]
+  }
+}

@@ -64,27 +64,32 @@ public static class GeneralBusinessRole
         },
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_WriteFile", "basis_ReplaceInFile",
-            "basis_ListDirectory", "basis_CreateDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
-            "basis_ExecuteShell",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
-            "basis_ExtractArchive", "basis_ReadPdf", "basis_ReadSpreadsheet",
-            "ams_RequestContextCompression",
+            "delegation_SubmitReport",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
+            "file-op_ListDirectory", "file-op_CreateDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
+            "shell_ExecuteShell",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
+            "attachment_ExtractArchive", "attachment_ReadPdf", "attachment_ReadSpreadsheet",
+            "compression_RequestContextMaintenance",
+            // 记忆读工具（QV6a：与触发工具同分布）
+            "memory_ListMemories", "memory_ReadMemory", "memory_UnloadMemory",
             // MCP 直接加载（Pattern 1）
-            "ams_LoadMcpServer", "ams_UnloadMcpServer", "ams_ListMcpServers",
+            "mcp_LoadMcpServer", "mcp_UnloadMcpServer", "mcp_ListMcpServers",
             // Skill 工具
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-history", "file-window", "file-read" },
         // 工作区文档声明：主 agent（与用户交涉）全看；子 agent（通用兜底业务）只看 RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 20, Price = 15, CacheHitRate = 4.0 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = true,
     };
 }

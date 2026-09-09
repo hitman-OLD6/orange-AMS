@@ -5,12 +5,12 @@ using Orange.Ams.Tools.BuiltIn;
 
 namespace Orange.Ams.Tools;
 
-/// <summary>工具执行机制--执行工具全流程 + 三段式错误处理 + fire-and-forget + layer 完成信号投递（ADR 0026）。</summary>
+/// <summary>工具执行机制--执行工具全流程 + 三段式错误处理 + fire-and-forget + layer 完成计数（QI12=a，信号投递已随步骤机移除）。</summary>
 public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner) : SystemBase(registry, owner)
 {
     /// <summary>
     /// 执行一个 layer 的所有工具调用（fire-and-forget，不 await）。
-    /// 每个 Handle 完成后递增 layer 的 CompletedCount；阻塞 layer 全部完成时投递 LayerCompleteSignal（ADR 0026）。
+    /// 每个 Handle 完成后递增 layer 的 CompletedCount；唤醒由 WaitHandlesStep await 各句柄 Completion 承担（无信号投递）。
     /// </summary>
     public void ExecuteLayer(string layerId, Agent agent)
     {
@@ -24,100 +24,50 @@ public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner
     }
 
     /// <summary>
-    /// 执行单个 Handle + layer 完成信号投递（fire-and-forget 异常安全，方案 B）。
+    /// 执行单个 Handle + layer 完成计数（fire-and-forget 异常安全，方案 B）。
     /// 第一段：ExecuteHandleAsync（三段式逻辑），后执行阶段异常记录不崩溃。
-    /// 第二段（ADR 0026）：Handle 完成后递增 layer 的 CompletedCount；
-    ///   CompletedCount == TotalCount 且 !IsAsync -> 投递 LayerCompleteSignal(layerId)；
-    ///   异步 layer（IsAsync=true）完成不投递。
+    /// 第二段（QI12=a）：Handle 完成后递增 layer 的 CompletedCount；CompletedCount == TotalCount 时调用 onCompleted 回调。
+    /// 信号投递已随步骤机移除——唤醒由 WaitHandlesStep await 各句柄 Completion 承担。
     /// </summary>
     private async Task ExecuteHandleAndCheckWakeAsync(ToolCallHandle handle, Agent agent, string layerId)
     {
-        bool signalPosted = false;
-        bool wasAsync = false; // B1 修复：记录层是否为异步，fallback 时投递正确信号
+        // ===== 第一段：执行 Handle（不变）=====
         try
         {
-            // ===== 第一段：执行 Handle =====
+            await ExecuteHandleAsync(handle, agent).ConfigureAwait(false);
+        }
+        catch
+        {
+            // 后执行阶段异常已记录到 TCS，不崩溃（fire-and-forget 安全）
+        }
+
+        // ===== 第二段：layer 计数（QI12=a 彻底简化）=====
+        // 删除信号投递 + signalPosted/wasAsync 标志 + C2/B1 多层 catch（其意义即信号投递兜底）。
+        // 保留 IncrementCompleted + onCompleted 回调（grill AnswerComplete 依赖，P5 迁移）。
+        var (completed, total, _, onCompleted) = registry.IncrementCompleted(layerId);
+        if (completed == total)
+        {
             try
             {
-                await ExecuteHandleAsync(handle, agent).ConfigureAwait(false);
+                onCompleted?.Invoke();
             }
             catch
             {
-                // 后执行阶段异常已记录到 TCS，不崩溃（fire-and-forget 安全）
-            }
-
-            // ===== 第二段：layer 完成信号投递（ADR 0026：layer 级，非 tool 级）=====
-            try
-            {
-                var (completed, total, isAsync, onCompleted) = registry.IncrementCompleted(layerId);
-                wasAsync = isAsync;
-                if (completed == total)
-                {
-                    if (!isAsync)
-                    {
-                        Owner.AgentFlow!.PostSignal(new LayerCompleteSignal(layerId));
-                    }
-                    else
-                    {
-                        // 异步层完成：投递 LayerIdleSignal 让 agent 回到空闲态
-                        Owner.AgentFlow!.PostSignal(new LayerIdleSignal(layerId));
-                    }
-                    signalPosted = true; // 信号投递成功后立即标记，确保 onCompleted 抛异常不重投
-                    // 调用层完成回调（在信号投递后，确保 LayerIdleSignal 先入 Channel）
-                    onCompleted?.Invoke();
-                }
-                else
-                {
-                    signalPosted = true; // 非最后一个 Handle，无需投递信号
-                }
-            }
-            catch (Exception ex)
-            {
-                // C2 修复：信号投递/计数异常时，仍需尝试投递 LayerCompleteSignal/LayerIdleSignal
-                // 否则 RunFlowSystem 的 await foreach 将永久等待 -> agent 卡死
-                Owner.AgentFlow?.PostFlowEvent(new FlowErrorEvent(ex));
-                if (!signalPosted && !Owner.IsDestroyed)
-                {
-                    try
-                    {
-                        // B1 修复：根据 wasAsync 投递正确的信号类型
-                        if (!wasAsync)
-                            Owner.AgentFlow?.PostSignal(new LayerCompleteSignal(layerId));
-                        else
-                            Owner.AgentFlow?.PostSignal(new LayerIdleSignal(layerId));
-                    }
-                    catch { /* 最后手段，吞没 */ }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            // 整体安全网：fire-and-forget 下不产生未观察异常
-            // C2 修复：即使整体 catch 也确保信号投递
-            Owner.AgentFlow?.PostFlowEvent(new FlowErrorEvent(ex));
-            if (!signalPosted && !Owner.IsDestroyed)
-            {
-                try
-                {
-                    // B1 修复：根据 wasAsync 投递正确的信号类型
-                    if (!wasAsync)
-                        Owner.AgentFlow?.PostSignal(new LayerCompleteSignal(layerId));
-                    else
-                        Owner.AgentFlow?.PostSignal(new LayerIdleSignal(layerId));
-                }
-                catch { }
+                // QI12=a：外部 Action（AnswerSignal.TrySetResult）理论可抛，吞掉避免 fire-and-forget 未观察异常
             }
         }
     }
 
-    /// <summary>执行单个 Handle（三段式错误处理）。</summary>
+    /// <summary>执行单个 Handle（三段式错误处理 + 句柄状态机接入 B6/B7 + 超时两层停止 B8）。</summary>
     private async Task ExecuteHandleAsync(ToolCallHandle handle, Agent agent)
     {
         try
         {
-            // ===== 前执行阶段 =====
-            handle.Phase = ToolCallPhase.PreExec;
+            // ===== 流程激活（双层初始化阶段 2，QB7-a）：Initialize（链接 ct）→ OnStart → Running =====
+            handle.Initialize(default); // ToolCallHandle 覆写：仅链接父 ct（阶段6 去时间化，超时由本执行系统包装）
+            handle.OnStart();
 
+            // ===== 前执行阶段 =====
             // 决策 88：从 handle 直接取，不再通过 CallRecord
             var function = registry.GetToolFromAnyProvider(handle.FunctionName);
 
@@ -126,6 +76,17 @@ public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner
                 // 工具不存在 -> 执行阶段错误（也是结果）
                 handle.CaughtException = new InvalidOperationException($"工具 '{handle.FunctionName}' 未注册");
                 handle.Result = ToolResult.Error(handle.ToolCallId, $"工具 '{handle.FunctionName}' 未注册");
+
+                // 未注册 tool 必须写回 ToolResultRecord（pending->error）——否则 ParseResultEntry 中预写入的
+                // Pending 记录永不更新：UI 永久 pending，下一轮 API 请求的 tool_result 也是 pending 占位，
+                // agent 看不到"工具未注册"错误、无法自我纠正（读档后 shell/file-edit 失效根因）。
+                // 与下方"参数反序列化失败"分支、正常路径的 SetToolResult 写法一致（S1-Q1=A 继承 OwnerRoleId）。
+                var errCallPair = handle.OwnerEntry.GetToolRecords()
+                    .FirstOrDefault(p => p.Call.ToolCallId == handle.ToolCallId);
+                var errOwnerRoleId = errCallPair.Call?.OwnerRoleId ?? "";
+                var errCreatedAt = errCallPair.Call?.CreatedAt ?? DateTime.UtcNow;
+                var errResultRecord = handle.Result.ProduceResultRecord(handle.OwnerEntry.BuildId, errCreatedAt, errOwnerRoleId);
+                handle.OwnerEntry.SetToolResult(handle.ToolCallId, errResultRecord);
                 FinalizeHandle(handle);
                 return;
             }
@@ -143,7 +104,7 @@ public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner
                 // SubmitReport 参数解析失败恢复：reportJson 过长导致 AI 响应截断时，
                 // 参数 JSON 不完整无法解析。若不恢复，SubmitReport 永不执行，
                 // 委托无法完成（多 agent 路径 LinkedCts 不取消 / 内部委托路径 ReportTcs 不设置）-> 子 agent 卡死。
-                if (handle.FunctionName == "ams_SubmitReport")
+                if (handle.FunctionName == "delegation_SubmitReport")
                 {
                     try
                     {
@@ -182,19 +143,29 @@ public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner
                 layerId: handle.Layer,
                 parseEntryBuildId: handle.OwnerEntry.BuildId);
 
-            // ===== 执行阶段 =====
-            handle.Phase = ToolCallPhase.Executing;
+            // ===== 执行阶段（状态 = Running，由 OnStart 置）=====
+            // 阶段6（2026-08-21，S26）：tool 超时上移执行系统——构造执行级 CTS（链接句柄 ct）后 CancelAfter(handle.Timeout)。
+            // 句柄 ct 传「取消」（父 ct/外部取消），执行 CTS 额外承载「超时」；不再靠句柄基类注入超时。
+            using var execCts = CancellationTokenSource.CreateLinkedTokenSource(handle.CancellationToken);
+            if (handle.Timeout != Timeout.InfiniteTimeSpan && handle.Timeout > TimeSpan.Zero)
+                execCts.CancelAfter(handle.Timeout);
 
             ToolResult result;
             try
             {
                 // 执行工具，异常转为 ToolResult（不崩溃）
-                result = await function.InvokeAsync(context, handle.CancellationToken);
+                result = await function.InvokeAsync(context, execCts.Token);
             }
-            catch (OperationCanceledException) when (handle.TimeoutCts.IsCancellationRequested)
+            catch (OperationCanceledException) when (execCts.IsCancellationRequested && !handle.CancellationToken.IsCancellationRequested)
             {
-                // ADR 0024：超时（TimeoutCts 触发取消）
+                // 超时（执行 CTS CancelAfter 触发）——将超时呈现为 ToolResult.Timeout（TCS 独立承载，句柄销毁不影响结果）。
                 handle.CaughtException = new OperationCanceledException("工具执行超时");
+                result = ToolResult.Timeout(handle.ToolCallId);
+            }
+            catch (OperationCanceledException)
+            {
+                // 非超时取消（父 ct 取消/外部取消）——保持原行为：直接超时结果
+                handle.CaughtException = new OperationCanceledException("工具执行被取消");
                 result = ToolResult.Timeout(handle.ToolCallId);
             }
             catch (Exception ex)
@@ -216,7 +187,6 @@ public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner
             handle.Result = result;
 
             // ===== 后执行阶段 =====
-            handle.Phase = ToolCallPhase.PostExec;
 
             // 更新 ToolResultRecord（pending->final，ADR 0024--SetToolResult 幂等可更新）
             // 此阶段的错误是代码 bug -> 记录不崩溃（fire-and-forget 安全）
@@ -234,18 +204,16 @@ public sealed class ToolExecutionSystem(ToolRegistryModule registry, Agent owner
         catch (Exception ex)
         {
             // 后执行阶段的异常 -> 记录到 TCS，不崩溃（fire-and-forget 安全）
-            handle.Phase = ToolCallPhase.Completed;
             handle.Tcs.SetException(ex);
-            handle.DisposeTimeoutCts();
+            handle.FinalizeAndDispose();
         }
     }
 
-    /// <summary>完成 Handle：设置 TCS 结果 + 释放超时 CTS（ADR 0024）。</summary>
+    /// <summary>完成 Handle：设置 TCS 结果 + 销毁句柄（ADR 0024 + 句柄完成即销毁）。</summary>
     private void FinalizeHandle(ToolCallHandle handle)
     {
-        handle.Phase = ToolCallPhase.Completed;
         handle.Tcs.SetResult(handle.Result!);
-        handle.DisposeTimeoutCts();
+        handle.FinalizeAndDispose();
     }
 
     /// <summary>反序列化参数 JSON 为字典。</summary>

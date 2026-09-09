@@ -2,7 +2,7 @@ namespace Orange.Ams;
 
 /// <summary>
 /// Grill 验收 Role--grill 模式验收阶段临时 Agent 专用。
-/// 工具集：只读 Basic（OpenFileWindow/ListDirectory/SearchFiles/SearchContent/GetWorkspaceInfo/ExecuteShell）
+/// 工具集：只读 Basic（文件阅读/ListDirectory/SearchFiles/SearchContent/GetWorkspaceInfo/ExecuteShell）
 /// + GetDelegationSchema（读取委托 Schema）+ AcceptAndReport（原样确认子 agent 汇报）+ RejectWithFeedback（驳回反馈）。
 /// 不含 SubmitReport/委托工具/业务执行工具/标准文件工具（只读不改）/CONTEXT 工具。
 /// 镜像 GrillAnswererRole 结构，差异在工具集和 PromptText。
@@ -36,7 +36,7 @@ public static class GrillReviewerRole
             - 验收驱动：你驱动验收循环--你决定确认还是驳回，子 agent 只被动接受结果。
             - 三层审查（必须全部执行）：
               1. **对照需求文档**：审查标准是 grill 对齐阶段产出的需求文档（路径见位置提示中的"需求文档路径"）。
-                 逐项检查产物是否满足需求文档中的每条需求和验收标准。使用 OpenFileWindow 读取需求文档（路径已给出，不要搜索文件）。
+                 逐项检查产物是否满足需求文档中的每条需求和验收标准。使用文件阅读工具读取需求文档（路径已给出，不要搜索文件）。
               2. **验证汇报真实性**：核实子 agent 在汇报中声称的完成状态是否属实--产物是否真实存在、
                  是否真的实现/完成、有无夸大或虚假。虚假或夸大的汇报必须驳回。
               3. **代码 review**：即使汇报声称满足需求，仍要审查完成产物的实现本身，找出实现缺陷
@@ -50,7 +50,7 @@ public static class GrillReviewerRole
               只需核对 review-input 区域的汇报全文格式合规后调 AcceptAndReport 确认。
 
             ## 约束
-            - 使用标准文件工具读取需求文档和产物。路径在位置提示中已给出，直接用 OpenFileWindow 打开，不要搜索文件。
+            - 使用标准文件工具读取需求文档和产物。路径在位置提示中已给出，直接阅读，不要搜索文件。
             - 不执行业务操作（无业务工具），只专注验收。
             - 不发起委托，不提交业务汇报（SubmitReport 不可用）。
             - 验收确认时先核对 review-input 区域的汇报全文格式，再调 AcceptAndReport（无参确认）。
@@ -59,8 +59,8 @@ public static class GrillReviewerRole
 
             ## 强制工具调用
             **每次回复必须包含至少一个工具调用。禁止纯文本回复。**
-            - 你可以调用的工具：OpenFileWindow / SearchFiles / SearchContent / ListDirectory / ExecuteShell / GetWorkspaceInfo / GetDelegationSchema / AcceptAndReport / RejectWithFeedback
-            - 审查过程中：使用 OpenFileWindow / SearchFiles / SearchContent / ListDirectory 读取需求文档和产物；ExecuteShell 运行测试/脚本验证。
+            - 你可以调用的工具：文件阅读 / SearchFiles / SearchContent / ListDirectory / ExecuteShell / GetWorkspaceInfo / GetDelegationSchema / AcceptAndReport / RejectWithFeedback
+            - 审查过程中：使用文件阅读 / SearchFiles / SearchContent / ListDirectory 读取需求文档和产物；ExecuteShell 运行测试/脚本验证。
             - 确认时：核对 review-input 区域的汇报全文格式合规后调 AcceptAndReport（无参）。
             - 驳回时：直接调 RejectWithFeedback。
             - 如果你回复了纯文本而没有调用任何工具，系统会重新提示你，但这浪费时间和预算。
@@ -68,7 +68,7 @@ public static class GrillReviewerRole
 
             ## 验收流程
             1. 收到子 agent 的汇报审查请求。子 agent 提交的汇报全文在上下文的 review-input 区域（汇报类型 + 汇报内容）。
-            2. 读取需求文档（路径见位置提示"需求文档路径"，用 OpenFileWindow 直接打开）。
+            2. 读取需求文档（路径见位置提示"需求文档路径"，直接阅读）。
                如果需要了解产物结构，用 ListDirectory / SearchFiles 浏览。
             3. 三层审查：
                a. 对照需求文档逐项检查产物（每条需求是否实现、验收标准是否满足、有无引入错误或遗漏）。
@@ -86,7 +86,7 @@ public static class GrillReviewerRole
             可以在反馈中建议子 agent 直接提交 Failure 放弃。
 
             ## 工具说明
-            - OpenFileWindow：读取文件。用于读取需求文档（路径见位置提示）和子 agent 产物文件。
+            - 文件阅读：读取文件。用于读取需求文档（路径见位置提示）和子 agent 产物文件。
             - SearchFiles / SearchContent / ListDirectory：搜索和浏览子 agent 产物。
             - ExecuteShell：运行测试/脚本验证产物实现。
             - GetDelegationSchema：读取委托 Schema（委托任务字段格式）。汇报格式不从此工具获取——子 agent 汇报类型与全文见 review-input 区域，直接对照审查。
@@ -107,15 +107,18 @@ public static class GrillReviewerRole
         AllowedToolNames = new List<string>
         {
             // 只读 Basic（读取需求文档和产物，不接受写入）
-            "basis_OpenFileWindow", "basis_ListDirectory", "basis_SearchFiles", "basis_SearchContent",
-            "basis_ExecuteShell",//运行测试用
+            "file-op_ListDirectory", "file-find_SearchFiles", "file-find_SearchContent",
+            "shell_ExecuteShell",//运行测试用
             // 验证工具（验证子 agent 汇报格式合规）
-            "ams_GetDelegationSchema",
+            "delegation_GetDelegationSchema",
             // 验收决策工具
-            "ams_AcceptAndReport", "ams_RejectWithFeedback",
+            "grill_AcceptAndReport", "grill_RejectWithFeedback",
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：grill 验收审查者，需了解项目业务规则
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

@@ -12,7 +12,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 反思流程工具：StartReflection（从归档生成反思 agent，经 ReflectionRuntime 转发宿主）/
 /// FinishReflection（反思者表达"结束优化"，经 ReflectionRuntime 转发宿主销毁反思 agent）。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("reflection")]
 public static class ReflectionTools
 {
     // ═══════════════════════════════════════════
@@ -51,7 +51,6 @@ public static class ReflectionTools
             var module = new PromptFragmentWindowModule(fragmentId, current, info);
             module.Register(context.Agent);
             context.Agent.ContextManager!.RegisterContributor(module);
-            context.Agent.ToolRegistry!.RegisterVisibilityContributor(module);
 
             var result = new
             {
@@ -162,11 +161,10 @@ public static class ReflectionTools
             if (!PromptFragmentManager.Instance.CommitDraft(fragmentId))
                 return ToolResult.Error(context.ToolCallId, $"提交失败：片段 '{fragmentId}' 无草稿或无来源目录（定稿需磁盘片段文件）");
 
-            // 移除编辑窗口模块（三处注销，对齐 CloseFileWindow）
+            // 移除编辑窗口模块（两处注销）
             foreach (var module in context.Agent.GetModules<PromptFragmentWindowModule>()
                          .Where(m => m.FragmentId == fragmentId).ToList())
             {
-                context.Agent.ToolRegistry!.UnregisterVisibilityContributor(module);
                 context.Agent.ContextManager!.UnregisterContributor(module);
                 context.Agent.RemoveModule(module);
             }

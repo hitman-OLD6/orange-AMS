@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+using Orange.Ams.Systems;
+
 namespace Orange.Ams;
 
 // ═══════════════════════════════════════════════════════════
@@ -19,9 +21,9 @@ public sealed class ProjectPlannerBackendDefinition : PhasedPlanningBackendDefin
     public override string Name => "项目规划者后端";
     public override string Description => "多阶段委托后端--三阶段线性推进（规划->执行->验证）。";
 
-    public override DelegationBackendModule CreateModule(
-        string delegationId, string delegationTypeId, PhaseManagementConfig phaseConfig)
-        => new ProjectPlannerBackendModule(delegationId, delegationTypeId, phaseConfig);
+    public override IDelegationService CreateService(
+        Agent agent, string delegationId, string delegationTypeId, PhaseManagementConfig phaseConfig, DelegationRequest request)
+        => new ProjectPlannerDelegationService(agent, delegationId, delegationTypeId, phaseConfig, request);
 }
 
 // ── 3 阶段 Role ────────────────────────────────────────────
@@ -118,23 +120,26 @@ public static class PlannerPlanningRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "ams_UpdatePlan",
-            "basis_GetCurrentTime",
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "phased-planning_UpdatePlan",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // CONTEXT 包装工具（6 个，含 WriteContextMap--项目规划者专属）
-            "ams_WriteContext", "ams_WriteContextMap", "ams_AppendContext", "ams_AppendContextMap", "ams_ReplaceInContext", "ams_ReplaceInContextMap",
+            "context_WriteContext", "context_WriteContextMap", "context_AppendContext", "context_AppendContextMap", "context_ReplaceInContext", "context_ReplaceInContextMap",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
         },
+        // ADR 0041：阶段管理工具包（phased-planning 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "phased-planning", "file-window", "file-read" },
         // 工作区文档声明：主 agent（入口）全看；子 agent（规划者）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 35, Price = 8, CacheHitRate = 2.5 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
         // 入口 Role 三阶段配置（原 MainWindowViewModel.SelectAgent 硬编码值迁移）
         PhaseConfig = new PhaseManagementConfig
         {
@@ -213,27 +218,30 @@ public static class PlannerExecutionRole
         },
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "ams_UpdatePlan",
-            "ams_SubmitDelegation", "ams_ListDelegation", "ams_GetDelegationSchema",
-            "ams_LoadAgentArchive",
-            "ams_LoadToolPackage", "ams_ListToolPackages",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "phased-planning_UpdatePlan",
+            "delegation_SubmitDelegation", "delegation_ListDelegation", "delegation_GetDelegationSchema",
+            "delegation_LoadAgentArchive",
+            "package_LoadToolPackage", "package_ListToolPackages",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // CONTEXT 包装工具（5 个，不含 WriteContextMap）
-            "ams_WriteContext", "ams_AppendContext", "ams_ReplaceInContext", "ams_AppendContextMap", "ams_ReplaceInContextMap",
+            "context_WriteContext", "context_AppendContext", "context_ReplaceInContext", "context_AppendContextMap", "context_ReplaceInContextMap",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
         },
+        // ADR 0041：阶段管理工具包（phased-planning 包，静态提供）
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "phased-planning", "file-window", "file-read" },
         // 工作区文档声明：主 agent 全看；子 agent（规划者）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 30, Price = 10, CacheHitRate = 4.0 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = true,
     };
 }
 
@@ -268,26 +276,28 @@ public static class PlannerVerificationRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "basis_GetWorkspaceInfo",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_WriteFile", "basis_ReplaceInFile",
-            "basis_ExecuteShell",
-            "ams_SubmitReport",
-            "basis_LintCode", "basis_LintDirectory",
-            "basis_GetCurrentTime",
+            "workspace_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "file-op_WriteFile", "file-op_ReplaceInFile",
+            "shell_ExecuteShell",
+            "delegation_SubmitReport",
+            "lint_LintCode", "lint_LintDirectory",
+            "workspace_GetCurrentTime",
             // 工作区文档编辑（项目模式）
-            "basis_OpenWorkspaceDoc", "basis_ReplaceWorkspaceDoc", "basis_RewriteWorkspaceDoc", "basis_CloseWorkspaceDocWindows",
+            "workspace-doc_OpenWorkspaceDoc", "workspace-doc_ReplaceWorkspaceDoc", "workspace-doc_RewriteWorkspaceDoc", "workspace-doc_CloseWorkspaceDocWindows",
             // CONTEXT 包装工具（5 个，不含 WriteContextMap）
-            "ams_WriteContext", "ams_AppendContext", "ams_ReplaceInContext", "ams_AppendContextMap", "ams_ReplaceInContextMap",
+            "context_WriteContext", "context_AppendContext", "context_ReplaceInContext", "context_AppendContextMap", "context_ReplaceInContextMap",
             // Skill 直接加载（主 agent 可查看/加载/关闭技能）
-            "ams_ListSkills", "ams_ReadSkill", "ams_CloseSkill",
+            "skill_ListSkills", "skill_ReadSkill", "skill_CloseSkill",
         },
+        // ADR 0041：文件编辑撤销能力（file-history 包，静态提供）
+        AllowedPackages = new List<string> { "file-history" },
         // 工作区文档声明：主 agent 全看；子 agent（规划者）看 PROJECT + RULE
         MainAgentWorkspaceDocs = new List<string> { "USER", "PROJECT", "COMMUNICATION", "RULE" },
         SubAgentWorkspaceDocs = new List<string> { "PROJECT", "RULE" },
-        ScoringWeights = new ScoringWeights { Quality = 15, Price = 10, CacheHitRate = 5.0 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = true,
     };
 }
 
@@ -315,7 +325,7 @@ public static class ProjectPlanningDelegation
                 PhaseRoleIds = ["PlannerPlanningRole", "PlannerExecutionRole", "PlannerVerificationRole"],
                 MaxLoopCount = null
             },
-            TimeoutSeconds = 18000
+            TimeoutSeconds = 7200
         }, DefinitionsJsonOptions.Options)?.AsObject(),
         ReportDefinitionIds = new List<string> { "ProjectCompletionReport" },
         // WorkflowPrompt 设为 null--三阶段各自的工作流程提示词由对应 Role 的 PromptText 承载，

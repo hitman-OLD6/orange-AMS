@@ -17,6 +17,24 @@ public sealed class ContextOperationContainer
         return this;
     }
 
+    /// <summary>
+    /// 在双对话 section（conversation / conversation-long）中查找指定 BuildId 的 InjectOperation，
+    /// 返回其所在 section 名；未找到返回 null。供 FileWindow/Image/Audio/WindowFocus 定位注入用。
+    /// </summary>
+    public string? FindConversationSection(string targetBuildId)
+    {
+        foreach (var op in _operations)
+        {
+            if (op is InjectOperation inject
+                && (inject.Section == "conversation" || inject.Section == "conversation-long")
+                && inject.Entry.BuildId == targetBuildId)
+            {
+                return inject.Section;
+            }
+        }
+        return null;
+    }
+
     // ── 静态快捷工厂方法 ──
 
     /// <summary>创建包含单条 Inject 操作的容器。</summary>

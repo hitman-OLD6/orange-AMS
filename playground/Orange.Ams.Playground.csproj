@@ -12,4 +12,11 @@
     <ProjectReference Include="..\app\Orange.Ams.App.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 排除嵌套的自包含 wc 小工具源码（独立 csproj），避免被默认编译项（**/*.cs）拾取 -->
+    <Compile Remove="wc\**" />
+    <EmbeddedResource Remove="wc\**" />
+    <None Remove="wc\**" />
+  </ItemGroup>
+
 </Project>

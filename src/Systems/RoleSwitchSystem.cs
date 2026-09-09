@@ -18,6 +18,13 @@ public sealed class RoleSwitchSystem(RoleModule host, Agent owner) : SystemBase(
         var definition = RoleDefinitionRegistry.Get(targetRoleId)
             ?? throw new ArgumentException($"RoleDefinition '{targetRoleId}' 未注册", nameof(targetRoleId));
 
+        // I3：Role 切换前删除旧路由令牌映射（避免服务被幽灵 token 独占 30 分钟）
+        var oldToken = Owner.Role!.RoutingToken;
+        if (oldToken is not null)
+        {
+            Owner.AiService?.Manager.RemoveToken(oldToken.Value);
+        }
+
         Owner.Role!.ApplyRole(definition);
 
         // 触发 Config 重新合并（GetRoleConfig 读新 RoleDefinition 的 RoleConfigs）

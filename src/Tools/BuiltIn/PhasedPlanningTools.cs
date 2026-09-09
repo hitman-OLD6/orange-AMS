@@ -6,9 +6,9 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 多阶段委托后端工具集--内置静态工具类。
 /// AdvancePhase 经 PhaseManagementModule 直接查找（不再经 DelegationModule 间接路径）。
 /// EnterDevelopmentCycle / ReturnToDaily 用于 LPP Phase 0 <-> 开发循环的切换。
-/// UpdatePlan 的 TruncateArgumentsInHistory 确保上下文只有一份计划。
+/// UpdatePlan 的 HistoryRetentionCount=1 确保对话历史只保留最近一次计划更新（滚动保留），上下文只有一份计划全文。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("phased-planning")]
 public static class PhasedPlanningTools
 {
     /// <summary>
@@ -76,11 +76,11 @@ public static class PhasedPlanningTools
 
     /// <summary>
     /// 更新计划文档。计划全文存入 PlanDocumentModule，经上下文贡献注入到 plan section。
-    /// 对话历史中参数被截断（TruncateArgumentsInHistory），避免上下文膨胀。
+    /// 对话历史只保留最近一次调用（滚动保留 HistoryRetentionCount），避免上下文膨胀。
     /// </summary>
     [ToolFunction(
         "更新计划文档。传入完整的计划文本（含任务列表、依赖关系、完成状态）。计划全文会注入到上下文中供后续参考。",
-        TruncateArgumentsInHistory = 30)]
+        HistoryRetentionCount = 1)]
     public static ToolResult UpdatePlan(
         [ToolParameter("重写后的计划全文内容（参考记忆里的原文来重写）")] string content_to_overwrite,
         ToolCallContext context = null!)

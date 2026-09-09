@@ -5,20 +5,18 @@
   "promptFragmentId": "DebugTargetRole",
   "allowedDelegationTypes": [],
   "allowedToolNames": [
-    "ams_SubmitReport",
+    "delegation_SubmitReport",
     "GetReportSchema"
   ],
+  "allowedPackages": [],
   "allowedTags": [],
   "mainAgentWorkspaceDocs": [],
   "subAgentWorkspaceDocs": [],
   "advanceTargetRoleId": null,
   "roleConfigs": null,
   "requiredModalities": [],
-  "scoringWeights": {
-    "quality": 15,
-    "price": 20,
-    "cacheHitRate": 2
-  },
+  "keyword": "Cheapest",
+  "cachePreferring": false,
   "phaseConfig": null,
   "isEntryRole": false
 }

@@ -85,25 +85,27 @@ public static class UITesterRole
         AllowedDelegationTypes = new List<string>(),
         AllowedToolNames = new List<string>
         {
-            "ams_SubmitReport",
+            "delegation_SubmitReport",
             // UI 测试专用工具
-            "basis_ListWindows",
-            "basis_FocusWindow",
-            "basis_ReleaseFocus",
-            "basis_ExecuteActions",
-            "basis_TakeScreenshot",
+            "uitest_ListWindows",
+            "uitest_FocusWindow",
+            "uitest_ReleaseFocus",
+            "uitest_ExecuteActions",
+            "uitest_TakeScreenshot",
             // Shell（启动应用等）
-            "basis_ExecuteShell",
+            "shell_ExecuteShell",
             // 文件工具（只读）
-            "basis_OpenFileWindow", "basis_AdjustFileWindow", "basis_CloseFileWindow",
-            "basis_ListDirectory",
-            "basis_SearchFiles", "basis_SearchContent",
-            "basis_GetWorkspaceInfo",
+            "file-op_ListDirectory",
+            "file-find_SearchFiles", "file-find_SearchContent",
+            "workspace_GetWorkspaceInfo",
             // 注意：不含 LoadMcpServer/UnloadMcpServer -- MCP 由后端自动预装
         },
+        // ADR 0042：双阅读包声明（file-window 窗口化 + file-read 直接阅读，enableFileWindow 二选一）
+        AllowedPackages = new List<string> { "file-window", "file-read" },
         // 工作区文档声明（子 agent 表）：业务操作子 agent 只看 RULE
         SubAgentWorkspaceDocs = new List<string> { "RULE" },
         RequiredModalities = new List<string> { "IVisionCapable" },
-        ScoringWeights = new ScoringWeights { Quality = 120, Price = 60, CacheHitRate = 0.8 },
+        Keyword = RoutingKeyword.HighQuality,
+        CachePreferring = false,
     };
 }

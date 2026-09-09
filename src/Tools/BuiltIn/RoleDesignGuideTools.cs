@@ -7,7 +7,7 @@ namespace Orange.Ams.Tools.BuiltIn;
 /// 归 ams 包；白名单授权由资产包开发者体系后续任务完成。
 /// 本工具只承载规范文本（命名、字段全集、白名单准则、阶段配置示例），不承载 Tool 设计规范扩展（归属 T2 Tool 设计师委托）。
 /// </summary>
-[ToolPackage("ams")]
+[ToolPackage("dev-guide")]
 public static class RoleDesignGuideTools
 {
     /// <summary>
@@ -44,11 +44,12 @@ public static class RoleDesignGuideTools
         | advanceTargetRoleId | AdvanceTargetRoleId | 可选 | null | 调用 AdvancePhase 后进入的目标阶段 RoleId |
         | roleConfigs | RoleConfigs | 可选 | null | 配置覆盖（黑板 JSON，按 ModuleTypeId 分节） |
         | requiredModalities | RequiredModalities | 必填 | 空 | 所需模态接口名列表（如 "IVisionCapable"） |
-        | scoringWeights | ScoringWeights | 可选 | null | 服务评分权重（null = 引擎默认 20/15/3.0） |
+        | keyword | Keyword | 可选 | Value | 路由关键词（Max/HighQuality/Value/Cheapest，决定服务选择规则） |
+        | cachePreferring | CachePreferring | 可选 | false | 缓存优先（不接受缓存丢失）；最强（Max）关键词强制 false |
         | phaseConfig | PhaseConfig | 可选（仅入口 Role） | null | 入口角色阶段配置（PhaseManagementConfig） |
         | isEntryRole | IsEntryRole | 必填 | false | 是否可用于生成主 agent（入口 Role） |
 
-        **最小必填集**（快照 roles/*.json 均出现的字段）：roleId / name / promptText / promptFragmentId / allowedDelegationTypes / allowedToolNames / allowedTags / subAgentWorkspaceDocs / advanceTargetRoleId / roleConfigs / requiredModalities / scoringWeights / phaseConfig / isEntryRole；
+        **最小必填集**（快照 roles/*.json 均出现的字段）：roleId / name / promptText / promptFragmentId / allowedDelegationTypes / allowedToolNames / allowedTags / subAgentWorkspaceDocs / advanceTargetRoleId / roleConfigs / requiredModalities / keyword / cachePreferring / phaseConfig / isEntryRole；
         mainAgentWorkspaceDocs 按需出现（子角色快照无此字段）。
 
         ## 4. PromptText 结构（三段式为最低要求）
@@ -60,7 +61,7 @@ public static class RoleDesignGuideTools
         ## 5. 白名单准则（最小集原则）
         - 只授权任务必需能力：Role 是"最小权限"容器，白名单列出的能力即子 agent 可见的全部能力
         - allowedDelegationTypes：被委托者（子角色）通常不允许再发起委托 → 空列表；需要指挥子委托的角色才列入（如资产包开发者）
-        - allowedToolNames：逐个列出所需工具名（含包前缀全名，如 ams_SubmitReport / basis_OpenFileWindow / ams_GetToolDevGuide）；未列出的工具不可调用
+        - allowedToolNames：逐个列出所需工具名（含包前缀全名，如 delegation_SubmitReport / file-window_OpenFileWindow / dev-guide_GetToolDevGuide）；未列出的工具不可调用
         - allowedTags：仅当需要整包工具可见性时声明（I5：标签与包标签交集非空 → 自动获得该包全部工具）；避免用宽泛标签替代精确工具列表
         - 宁可少给：缺工具时子 agent 无法调用，可向上级请求补充；多给则扩大攻击面与上下文噪声
 
@@ -69,10 +70,10 @@ public static class RoleDesignGuideTools
         - subAgentWorkspaceDocs：该 Role 作为子 agent（被委托生成）时注入的文档名集合；如 [PROJECT, RULE]
         - 空集合 = 该身份下不注入任何文档（仍注入根目录信息）
 
-        ## 7. ScoringWeights（可选）
-        - 结构 {"quality": 20, "price": 15, "cacheHitRate": 3.0}；null = 引擎默认权重 (20, 15, 3.0)
-        - 评分公式：quality * Quality - price * Price + cacheHitRate * CacheHitRate
-        - 用途：服务选择时对角色质量/价格/缓存命中率的偏好；默认即可，特殊场景（如规划角色偏质量）才定制
+        ## 7. 路由关键词（Keyword）与缓存优先（CachePreferring）
+        - keyword 四值（枚举名字符串）：Max（最强，全局质量最高，接受废弃缓存，强制缓存优先 false）/ HighQuality（高质量，可用池内质量最高，池内全 <5 等效最强）/ Value（性价比，quality−cost 最大）/ Cheapest（最低，cost 最低）
+        - cachePreferring（bool）：不接受缓存丢失；与 AI 服务侧取「或」逻辑决定是否独占；默认 false
+        - 用途：服务选择时按关键词路由；默认 Value 即可，特殊场景（如规划角色偏质量）才用 HighQuality，入口角色用 Max
 
         ## 8. AdvanceTargetRoleId / PhaseConfig / IsEntryRole 使用场景
         - 线性多阶段委托（配合 PhasedPlanningBackend）：每个阶段 Role 声明 advanceTargetRoleId = 下一阶段 RoleId；末阶段 Role 不声明（null）
@@ -88,14 +89,15 @@ public static class RoleDesignGuideTools
             "promptText": "# XXX 规划助手\n\n## 身份\n...\n\n## 职责范围\n...\n\n## 约束\n...",
             "promptFragmentId": "XxxPlanningRole",
             "allowedDelegationTypes": [],
-            "allowedToolNames": [ "basis_OpenFileWindow", "ams_WriteContext" ],
+            "allowedToolNames": [ "file-window_OpenFileWindow", "context_WriteContext" ],
             "allowedTags": [],
             "mainAgentWorkspaceDocs": [ "USER", "PROJECT", "COMMUNICATION", "RULE" ],
             "subAgentWorkspaceDocs": [ "PROJECT", "RULE" ],
             "advanceTargetRoleId": "XxxExecutionRole",
             "roleConfigs": null,
             "requiredModalities": [],
-            "scoringWeights": { "quality": 35, "price": 8, "cacheHitRate": 2.5 },
+            "keyword": "HighQuality",
+            "cachePreferring": false,
             "phaseConfig": {
               "phaseRoleIds": [ "XxxPlanningRole", "XxxExecutionRole", "XxxVerificationRole" ],
               "maxLoopCount": null,
@@ -116,13 +118,14 @@ public static class RoleDesignGuideTools
             "promptText": "# XXX 角色\n\n## 身份\n...\n\n## 职责范围\n...\n\n## 约束\n...",
             "promptFragmentId": "XxxRole",
             "allowedDelegationTypes": [],
-            "allowedToolNames": [ "ams_SubmitReport" ],
+            "allowedToolNames": [ "delegation_SubmitReport" ],
             "allowedTags": [],
             "subAgentWorkspaceDocs": [ "RULE" ],
             "advanceTargetRoleId": null,
             "roleConfigs": null,
             "requiredModalities": [],
-            "scoringWeights": null,
+            "keyword": "Value",
+            "cachePreferring": false,
             "phaseConfig": null,
             "isEntryRole": false
           }
@@ -154,10 +157,10 @@ public static class RoleDesignGuideTools
 
     /// <summary>
     /// 获取 Role 设计完整规范（RoleId/Name 命名、PromptText 三段式结构、白名单最小集原则、WorkspaceDocs 声明、
-    /// ScoringWeights、AdvanceTargetRoleId/PhaseConfig/IsEntryRole 使用场景、roles/*.json 与 prompts/*.json 字段全集清单及模板）。
+    /// 路由关键词 Keyword/缓存优先 CachePreferring、AdvanceTargetRoleId/PhaseConfig/IsEntryRole 使用场景、roles/*.json 与 prompts/*.json 字段全集清单及模板）。
     /// 仅供设计阶段调用；正式开发阶段不要调用（节省上下文）。
     /// </summary>
-    [ToolFunction("获取 Role 设计完整规范（含 RoleId/Name 命名准则、PromptText 三段式结构、白名单最小集原则、WorkspaceDocs 声明、ScoringWeights、AdvanceTargetRoleId/PhaseConfig/IsEntryRole 使用场景、roles/*.json 与 prompts/*.json 字段全集清单及最小模板）。仅供设计阶段调用，正式开发阶段不要调用（节省上下文）。")]
+    [ToolFunction("获取 Role 设计完整规范（含 RoleId/Name 命名准则、PromptText 三段式结构、白名单最小集原则、WorkspaceDocs 声明、路由关键词 Keyword/缓存优先 CachePreferring、AdvanceTargetRoleId/PhaseConfig/IsEntryRole 使用场景、roles/*.json 与 prompts/*.json 字段全集清单及最小模板）。仅供设计阶段调用，正式开发阶段不要调用（节省上下文）。")]
     public static string GetRoleDesignGuide()
     {
         return RoleDesignGuideText;

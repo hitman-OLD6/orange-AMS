@@ -6,23 +6,19 @@ using Orange.Ams.Tools;
 namespace Orange.Ams.Systems;
 
 /// <summary>
-/// 验证用上帝机制——附着在 AgentFlowModule 上（与 RunFlowSystem 同宿主）。
-/// 通过 internal PostSignal 投递信号。不考虑代码质量，作为功能原型和后续开发指导。
+/// 测试专用旁路机制（P5 职责边界）——附着在 AgentFlowModule 上（与 RunFlowSystem 同宿主）。
+/// 仅供测试/程序直接访问主循环的旁路入口（转发 RunAsync/SubmitUserInput/TriggerToolCallsDirectly）。
+/// 生产路径一律经 RunFlowSystem（主循环）+ AgentFlowModule（输入门户）走正规流程，不依赖本机制。
+/// 职责边界：本类不承担流程编排（归 RunFlowSystem），不承担输入守卫（归 AgentFlowModule 门户方法）。
 /// </summary>
 public sealed class DebugSystem(AgentFlowModule host, Agent owner) : SystemBase(host, owner)
 {
     private volatile bool _isRunning;
 
-    /// <summary>提交用户输入（投递 UserInputSignal）。</summary>
+    /// <summary>提交用户输入——转接门户（步骤机下用户输入经门户注入 WaitInputStep）。</summary>
     public void SubmitUserInput(string content)
     {
-        host.PostSignal(new UserInputSignal(content));
-    }
-
-    /// <summary>上帝入口：投递任意信号。</summary>
-    public void PostSignal(FlowSignal signal)
-    {
-        host.PostSignal(signal);
+        host.SubmitUserInput(content);
     }
 
     /// <summary>

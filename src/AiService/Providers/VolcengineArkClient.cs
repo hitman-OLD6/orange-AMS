@@ -26,7 +26,8 @@ public sealed class VolcengineArkClient : IAiServiceClient
         _budgetTokens = null,
         _endpoint = "https://ark.cn-beijing.volces.com/api/v3",
         _requestTimeout = TimeSpan.FromMinutes(10),
-        _streamChunkTimeout = TimeSpan.FromSeconds(100)
+        _streamChunkTimeout = TimeSpan.FromSeconds(100),
+        _maxTokens = 32768
     };
 
     private HttpClient _httpClient = null!;
@@ -36,6 +37,7 @@ public sealed class VolcengineArkClient : IAiServiceClient
     private string _endpoint = "";
     private TimeSpan _requestTimeout;
     private TimeSpan _streamChunkTimeout;
+    private int _maxTokens;
 
     private static readonly JsonSerializerOptions s_jsonOptions = new()
     {
@@ -57,6 +59,8 @@ public sealed class VolcengineArkClient : IAiServiceClient
             ? TimeSpan.FromSeconds(rtd) : Default._requestTimeout;
         _streamChunkTimeout = config.TryGetProperty("streamChunkTimeoutSeconds", out var sc) && sc.TryGetDouble(out var scd)
             ? TimeSpan.FromSeconds(scd) : Default._streamChunkTimeout;
+        _maxTokens = config.TryGetProperty("maxTokens", out var mt) && mt.TryGetInt32(out var mtVal)
+            ? mtVal : Default._maxTokens;
 
         _httpClient = new HttpClient
         {
@@ -76,7 +80,8 @@ public sealed class VolcengineArkClient : IAiServiceClient
             ["model"] = Default._model,
             ["enableThinking"] = Default._enableThinking,
             ["requestTimeoutSeconds"] = Default._requestTimeout.TotalSeconds,
-            ["streamChunkTimeoutSeconds"] = Default._streamChunkTimeout.TotalSeconds
+            ["streamChunkTimeoutSeconds"] = Default._streamChunkTimeout.TotalSeconds,
+            ["maxTokens"] = Default._maxTokens
         };
         if (Default._budgetTokens is not null)
             config["budgetTokens"] = Default._budgetTokens;
@@ -238,8 +243,9 @@ public sealed class VolcengineArkClient : IAiServiceClient
 
             if (chunk.Choices is null || chunk.Choices.Length == 0) continue;
 
-            if (!string.IsNullOrEmpty(chunk.Choices[0].FinishReason))
-                finishReason = chunk.Choices[0].FinishReason;
+            // 捕获 finish_reason（length=截断）——只在最后一个 chunk 携带非空值
+            if (chunk.Choices[0].FinishReason is { } fr)
+                finishReason = fr;
 
             var delta = chunk.Choices[0].Delta;
             if (delta == null) continue;
@@ -275,9 +281,9 @@ public sealed class VolcengineArkClient : IAiServiceClient
             }
         }
 
-        // 流被截断：max_tokens 不足或服务端限制
-        if (finishReason == "length" && toolCallDict.Count > 0)
-            throw new AiServiceException("", "响应被截断：max_tokens 不足，工具调用参数可能不完整", null, AiErrorCategory.ServiceUnavailable);
+        // 截断处理（2026-08-10 更改替代，见 tool-call-truncation-pending 实现 S4）：
+        // max_tokens 截断（finish_reason="length"）不是服务故障，不抛异常阻止数据进入流程。
+        // 不完整工具调用参数由 ToolExecutionSystem 参数解析层标 Error，LLM 下一轮自行重试（ADR 0027）。
 
         // 构造完整 AiResponse
         IReadOnlyList<MessageToolCall>? toolCalls = null;
@@ -296,7 +302,8 @@ public sealed class VolcengineArkClient : IAiServiceClient
             contentBuilder.Length > 0 ? contentBuilder.ToString() : null,
             thinkingBuilder.Length > 0 ? thinkingBuilder.ToString() : null,
             toolCalls,
-            usage);
+            usage,
+            finishReason);
 
         yield return AiStreamChunk.Done(finalResponse);
     }
@@ -318,7 +325,7 @@ public sealed class VolcengineArkClient : IAiServiceClient
             Model = _model,
             Messages = messages,
             Stream = false,
-            MaxTokens = request.Options.MaxTokens ?? 8000,
+            MaxTokens = request.Options.MaxTokens ?? _maxTokens,
             Temperature = request.Options.Temperature,
             TopP = request.Options.TopP,
             Thinking = _enableThinking ? new ArkThinking { Type = "enabled", BudgetTokens = _budgetTokens } : null
@@ -391,6 +398,7 @@ public sealed class VolcengineArkClient : IAiServiceClient
         var choice = response.Choices?[0];
         var content = choice?.Message?.Content;
         var thinkingContent = choice?.Message?.ReasoningContent;
+        var finishReason = choice?.FinishReason;
 
         IReadOnlyList<MessageToolCall>? toolCalls = null;
         if (choice?.Message?.ToolCalls is { Length: > 0 })
@@ -411,7 +419,7 @@ public sealed class VolcengineArkClient : IAiServiceClient
                 thinkingTokens > 0 ? thinkingTokens : null);
         }
 
-        return new AiResponse(content, thinkingContent, toolCalls, usage);
+        return new AiResponse(content, thinkingContent, toolCalls, usage, finishReason);
     }
 
     private static AiServiceException TranslateHttpError(HttpStatusCode statusCode,

@@ -31,23 +31,21 @@ public class PocoSerializationTests
         Assert.Equal(role.AllowedToolNames, back.AllowedToolNames);
         Assert.Equal(role.AllowedTags, back.AllowedTags);
         Assert.Equal(role.RequiredModalities, back.RequiredModalities);
-        Assert.Equal(role.ScoringWeights?.Quality, back.ScoringWeights?.Quality);
-        Assert.Equal(role.ScoringWeights?.Price, back.ScoringWeights?.Price);
-        Assert.Equal(role.ScoringWeights?.CacheHitRate, back.ScoringWeights?.CacheHitRate);
+        Assert.Equal(role.Keyword, back.Keyword);
+        Assert.Equal(role.CachePreferring, back.CachePreferring);
         Assert.Equal(role.IsEntryRole, back.IsEntryRole);
     }
 
     [Fact]
-    public void RoleDefinition_ScoringLambda_PreservesWeights()
+    public void RoleDefinition_Keyword_PreservedAfterRoundTrip()
     {
-        // 反序列化后 ResolveScoringLambda 应保持权重语义（质量权重 25 → 高分者优先）
+        // 反序列化后 Keyword / CachePreferring 应保持不变
         var role = AdapterRole.Definition;
         var json = JsonSerializer.Serialize(role, DefinitionsJsonOptions.Options);
         var back = JsonSerializer.Deserialize<RoleDefinition>(json, DefinitionsJsonOptions.Options)!;
 
-        var scoreHighQuality = back.ResolveScoringLambda()(5, 10, 0);
-        var scoreLowQuality = back.ResolveScoringLambda()(5, 1, 0);
-        Assert.True(scoreHighQuality > scoreLowQuality);
+        Assert.Equal(RoutingKeyword.Max, back.Keyword);
+        Assert.False(back.CachePreferring);
     }
 
     // ═══════════════ DelegationDefinition 往返 ═══════════════
@@ -132,7 +130,7 @@ public class PocoSerializationTests
 
         Assert.NotNull(cfg);
         Assert.Equal("GodotOperatorRole", cfg!.BoundRoleId);
-        Assert.Equal(["godot-mcp-server"], cfg.McpServerIds);
+        Assert.Equal(["godot-mcp-server"], cfg.McpServerIds!);
     }
 
     [Fact]

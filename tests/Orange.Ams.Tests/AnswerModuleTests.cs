@@ -95,26 +95,6 @@ public class AnswerModuleTests
     }
 
     [Fact]
-    public void GetVisibleTools_Answered_ReturnsCloseInquiry()
-    {
-        var module = new AnswerModule();
-        module.AppendInquiry("q1", "{}");
-        module.FillAnswer("q1", "{}");
-        Assert.Equal(AnswerState.Answered, module.State);
-        Assert.Contains("CloseInquiry", module.GetVisibleTools());
-    }
-
-    [Fact]
-    public void GetVisibleTools_NotAnswered_ReturnsEmpty()
-    {
-        var module = new AnswerModule();
-        Assert.Empty(module.GetVisibleTools());
-
-        module.AppendInquiry("q1", "{}");
-        Assert.Empty(module.GetVisibleTools());
-    }
-
-    [Fact]
     public void Archive_RoundTrip_PreservesEntries_AndState()
     {
         var agent = CreateAgent();
